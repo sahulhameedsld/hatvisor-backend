@@ -688,6 +688,30 @@ const UserSchema = new mongoose.Schema({
   },
   address: String,
 
+  // GST BILLING DETAILS
+  billingDetails: {
+    companyName: {
+      type: String,
+      default: ""
+    },
+    address: {
+      type: String,
+      default: ""
+    },
+    state: {
+      type: String,
+      default: ""
+    },
+    stateCode: {
+      type: String,
+      default: ""
+    },
+    gstin: {
+      type: String,
+      default: ""
+    }
+  },
+
   /* FIREBASE PUSH NOTIFICATION */
   fcmTokens: {
     type: [String],
@@ -1282,6 +1306,59 @@ const SubscriptionPaymentSchema = new mongoose.Schema({
     required: true
   },
 
+  // GST AMOUNT DETAILS
+  baseAmount: {
+    type: Number
+  },
+
+  gstRate: {
+    type: Number
+  },
+
+  cgst: {
+    type: Number
+  },
+
+  sgst: {
+    type: Number
+  },
+
+  igst: {
+    type: Number
+  },
+
+  totalGST: {
+    type: Number
+  },
+
+  totalAmount: {
+    type: Number
+  },
+
+  taxType: {
+    type: String,
+    enum: ["INTRASTATE", "INTERSTATE"]
+  },
+  // BILLING DETAILS AT THE TIME OF PAYMENT
+  billingDetails: {
+    companyName: String,
+    address: String,
+    state: String,
+    stateCode: String,
+    gstin: String
+  },
+  // SUPPLIER DETAILS SNAPSHOT
+  supplierDetails: {
+    companyName: String,
+    address: String,
+    gstin: String,
+    state: String,
+    stateCode: String,
+    email: String,
+    phone: String,
+    sacCode: String
+  },
+
   paymentId: {
     type: String,
     required: true,
@@ -1315,7 +1392,294 @@ const SubscriptionPaymentSchema = new mongoose.Schema({
   }
 });
 
+SubscriptionPaymentSchema.index(
+  { orderId: 1 },
+  { unique: true }
+);
+
 const SubscriptionPayment = mongoose.model("SubscriptionPayment", SubscriptionPaymentSchema);
+
+/* ================= SUBSCRIPTION ORDER ================= */
+
+const SubscriptionOrderSchema = new mongoose.Schema({
+  userId: {
+    type: mongoose.Schema.Types.ObjectId,
+    ref: "User",
+    required: true,
+    index: true
+  },
+  orderId: {
+    type: String,
+    required: true,
+    unique: true
+  },
+  plan: {
+    type: String,
+    enum: ["6months", "yearly"],
+    required: true
+  },
+  billingDetails: {
+    companyName: String,
+    address: String,
+    state: String,
+    stateCode: String,
+    gstin: String
+  },
+  supplierDetails: {
+    companyName: String,
+    address: String,
+    gstin: String,
+    state: String,
+    stateCode: String,
+    email: String,
+    phone: String,
+    sacCode: String
+  },
+  baseAmount: Number,
+  gstRate: Number,
+  cgst: Number,
+  sgst: Number,
+  igst: Number,
+  totalGST: Number,
+  totalAmount: Number,
+  totalPaise: Number,
+  taxType: String,
+  status: {
+    type: String,
+    enum: ["created", "paid"],
+    default: "created"
+  },
+  paymentId: {
+    type: String,
+    default: ""
+  }
+}, {
+  timestamps: true
+});
+const SubscriptionOrder = mongoose.model(
+  "SubscriptionOrder",
+  SubscriptionOrderSchema
+);
+
+/* ================= INVOICE COUNTER ================= */
+
+const InvoiceCounterSchema = new mongoose.Schema({
+  _id: {
+    type: String,
+    required: true
+  },
+
+  sequence: {
+    type: Number,
+    default: 0
+  }
+});
+
+const InvoiceCounter = mongoose.model(
+  "InvoiceCounter",
+  InvoiceCounterSchema
+);
+
+/* ================= GENERATE INVOICE NUMBER ================= */
+
+async function generateInvoiceNumber(session) {
+  const now = DateTime.now().setZone("Asia/Kolkata");
+  const year = now.year;
+  const month = now.month;
+  const startYear = month >= 4 ? year : year - 1;
+  const endYear = startYear + 1;
+  const financialYear = String(startYear).slice(-2) + String(endYear).slice(-2);
+  const counter = await InvoiceCounter.findOneAndUpdate(
+    {
+      _id: financialYear
+    },
+    {
+      $inc: { sequence: 1 }
+    },
+    {
+      new: true,
+      upsert: true,
+      session
+    }
+  );
+  const invoiceNumber = `HAT/${financialYear}/${String(counter.sequence).padStart(5, "0")}`;
+  return invoiceNumber;
+}
+
+/* ================= GST STATE CODES ================= */
+
+const GST_STATES = Object.freeze({
+  "01": "Jammu and Kashmir",
+  "02": "Himachal Pradesh",
+  "03": "Punjab",
+  "04": "Chandigarh",
+  "05": "Uttarakhand",
+  "06": "Haryana",
+  "07": "Delhi",
+  "08": "Rajasthan",
+  "09": "Uttar Pradesh",
+  "10": "Bihar",
+  "11": "Sikkim",
+  "12": "Arunachal Pradesh",
+  "13": "Nagaland",
+  "14": "Manipur",
+  "15": "Mizoram",
+  "16": "Tripura",
+  "17": "Meghalaya",
+  "18": "Assam",
+  "19": "West Bengal",
+  "20": "Jharkhand",
+  "21": "Odisha",
+  "22": "Chhattisgarh",
+  "23": "Madhya Pradesh",
+  "24": "Gujarat",
+  "26": "Dadra and Nagar Haveli and Daman and Diu",
+  "27": "Maharashtra",
+  "29": "Karnataka",
+  "30": "Goa",
+  "31": "Lakshadweep",
+  "32": "Kerala",
+  "33": "Tamil Nadu",
+  "34": "Puducherry",
+  "35": "Andaman and Nicobar Islands",
+  "36": "Telangana",
+  "37": "Andhra Pradesh",
+  "38": "Ladakh"
+});
+
+/* ================= VALIDATE GST BILLING DETAILS ================= */
+
+function validateBillingDetails(details) {
+  if (!details || typeof details !== "object") {
+    throw new Error("Billing details are required");
+  }
+  const companyName = String(details.companyName || "").trim();
+  const address = String(details.address || "").trim();
+  const stateCode = String(details.stateCode || "").trim();
+  const gstin = String(details.gstin || "").trim().toUpperCase();
+  if (!companyName || companyName.length > 200) {
+    throw new Error("Valid company name is required");
+  }
+  if (!address || address.length > 500) {
+    throw new Error("Valid billing address is required");
+  }
+  if (!Object.hasOwn(GST_STATES, stateCode)) {
+    throw new Error("Please select a valid billing state");
+  }
+  if (gstin) {
+    const gstinPattern = /^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z]$/;
+    if (!gstinPattern.test(gstin)) {
+      throw new Error("Invalid GSTIN format");
+    }
+    if (gstin.substring(0, 2) !== stateCode) {
+      throw new Error("GSTIN and billing state do not match");
+    }
+  }
+  return {
+    companyName,
+    address,
+    state: GST_STATES[stateCode],
+    stateCode,
+    gstin
+  };
+}
+
+/* ================= INVOICE SUPPLIER DETAILS ================= */
+
+function getInvoiceSupplierDetails() {
+  const supplier = {
+    companyName: process.env.INVOICE_COMPANY_NAME?.trim(),
+    address: process.env.INVOICE_COMPANY_ADDRESS?.trim(),
+    gstin: process.env.INVOICE_COMPANY_GSTIN?.trim().toUpperCase(),
+    state: process.env.INVOICE_COMPANY_STATE?.trim(),
+    stateCode: process.env.INVOICE_COMPANY_STATE_CODE?.trim(),
+    email: process.env.INVOICE_COMPANY_EMAIL?.trim() || "",
+    phone: process.env.INVOICE_COMPANY_PHONE?.trim() || "",
+    sacCode: process.env.INVOICE_SAC_CODE?.trim()
+  };
+  if (
+    !supplier.companyName ||
+    !supplier.address ||
+    !supplier.gstin ||
+    !supplier.state ||
+    !supplier.stateCode ||
+    !supplier.sacCode
+  ) {
+    throw new Error("Invoice supplier configuration is incomplete");
+  }
+  if (
+    !/^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z]$/
+      .test(supplier.gstin) ||
+    supplier.gstin.substring(0, 2) !== supplier.stateCode ||
+    supplier.stateCode !== "33" ||
+    supplier.state !== GST_STATES[supplier.stateCode]
+  ) {
+    throw new Error("Invalid supplier GST configuration");
+  }
+  if (!/^\d{4,6}$/.test(supplier.sacCode)) {
+    throw new Error("Invalid SAC code");
+  }
+  return supplier;
+}
+
+/* ================= SUBSCRIPTION GST CALCULATION ================= */
+
+function calculateSubscriptionGST(plan, placeOfSupplyCode) {
+  const prices = {
+    "6months": 3999,
+    "yearly": 6999
+  };
+  const baseAmount = Object.hasOwn(prices, plan)
+    ? prices[plan]
+    : 0;
+  if (!baseAmount) {
+    throw new Error("Invalid subscription plan");
+  }
+  const stateCode = String(placeOfSupplyCode || "").trim();
+  if (!Object.hasOwn(GST_STATES, stateCode)) {
+    throw new Error("Valid GST state code is required");
+  }
+  // GST RATE FROM ENV FILE
+  const configuredRate = process.env.SUBSCRIPTION_GST_RATE;
+  const gstRate = Number(configuredRate);
+  if (
+    !configuredRate?.trim() ||
+    !Number.isFinite(gstRate) ||
+    gstRate < 0 ||
+    gstRate > 100
+  ) {
+    throw new Error("Invalid GST rate configuration");
+  }
+  const basePaise = Math.round(baseAmount * 100);
+  const isTamilNadu = stateCode === "33";
+  const cgstRate = isTamilNadu ? gstRate / 2 : 0;
+  const sgstRate = isTamilNadu ? gstRate / 2 : 0;
+  const igstRate = !isTamilNadu ? gstRate : 0;
+  const cgstPaise = Math.round(
+    basePaise * cgstRate / 100
+  );
+  const sgstPaise = Math.round(
+    basePaise * sgstRate / 100
+  );
+  const igstPaise = Math.round(
+    basePaise * igstRate / 100
+  );
+  const totalGSTPaise = cgstPaise + sgstPaise + igstPaise;
+  const totalPaise = basePaise + totalGSTPaise;
+  return {
+    baseAmount,
+    gstRate,
+    cgst: cgstPaise / 100,
+    sgst: sgstPaise / 100,
+    igst: igstPaise / 100,
+    totalGST: totalGSTPaise / 100,
+    totalAmount: totalPaise / 100,
+    totalPaise,
+    taxType: isTamilNadu
+      ? "INTRASTATE"
+      : "INTERSTATE"
+  };
+}
 
 /* ================= MSG SCHEMA ================= */
 
@@ -8261,15 +8625,44 @@ app.get("/checkSubscription/:userId", async (req, res) => {
   }
 });
 
+/* ================= SUBSCRIPTION PRICE CONFIG ================= */
+
+app.get("/subscriptionPricing", verifyToken, async (req, res) => {
+  try {
+    const sixMonths = calculateSubscriptionGST(
+      "6months",
+      "33"
+    );
+    const yearly = calculateSubscriptionGST(
+      "yearly",
+      "33"
+    );
+    res.setHeader("Cache-Control", "private, no-store");
+    return res.json({
+      success: true,
+      gstRate: sixMonths.gstRate,
+      supplierStateCode: "33",
+      plans: {
+        "6months": sixMonths.baseAmount,
+        yearly: yearly.baseAmount
+      }
+    });
+  } catch (error) {
+    console.error("Subscription pricing error:", error);
+    return res.status(500).json({ success: false, message: "Unable to load subscription pricing" });
+  }
+});
+
 /* ================= 7.2 CREATE RAZORPAY ORDER ================= */
 
-app.post("/createOrder", async (req, res) => {
+app.post("/createOrder", verifyToken, async (req, res) => {
   try {
-    const { userId, plan } = req.body;
-    if (!userId || !plan) {
+    const { plan, billingDetails, expectedTotalPaise, expectedGstRate } = req.body;
+    const userId = req.authUserId;
+    if (!["6months", "yearly"].includes(plan)) {
       return res.status(400).json({
         success: false,
-        message: "User ID and plan are required"
+        message: "Invalid subscription plan"
       });
     }
     const user = await User.findById(userId);
@@ -8279,19 +8672,11 @@ app.post("/createOrder", async (req, res) => {
         message: "User not found"
       });
     }
-    let amount = 0;
-    switch (plan) {
-      case "6months":
-        amount = 3999;
-        break;
-      case "yearly":
-        amount = 6999;
-        break;
-      default:
-        return res.status(400).json({
-          success: false,
-          message: "Invalid plan"
-        });
+    if (user.role !== "company") {
+      return res.status(403).json({
+        success: false,
+        message: "Only company accounts can purchase subscriptions"
+      });
     }
     if (
       user.subscription?.payment === true &&
@@ -8303,155 +8688,312 @@ app.post("/createOrder", async (req, res) => {
         message: "Your current subscription is still active."
       });
     }
+    let billing;
+    let gst;
+    try {
+      billing = validateBillingDetails(billingDetails);
+      gst = calculateSubscriptionGST(
+        plan,
+        billing.stateCode
+      );
+    } catch (validationError) {
+      return res.status(400).json({
+        success: false,
+        message: validationError.message
+      });
+    }
+    // VERIFY CUSTOMER DISPLAYED PRICE
+    if (
+        !Number.isSafeInteger(expectedTotalPaise) ||
+        typeof expectedGstRate !== "number" ||
+        !Number.isFinite(expectedGstRate)
+    ) {
+        return res.status(400).json({
+            success: false,
+            message: "Invalid payment amount."
+        });
+    }
+    if (
+        expectedTotalPaise !== gst.totalPaise ||
+        expectedGstRate !== gst.gstRate
+    ) {
+        return res.status(409).json({
+            success: false,
+            code: "PRICE_CHANGED",
+            message: "Subscription pricing has changed. Please review the updated amount.",
+            priceBreakdown: gst
+        });
+    }
+    const supplierDetails = getInvoiceSupplierDetails();
     const options = {
-      amount: amount * 100,
+      amount: gst.totalPaise,
       currency: "INR",
-      receipt: `receipt_${Date.now()}`,
+      receipt: `hat_${crypto.randomBytes(12).toString("hex")}`,
       notes: {
-        userId: String(userId),
-        plan
+        userId: String(user._id),
+        plan,
+        stateCode: billing.stateCode
       }
     };
     const order = await razorpay.orders.create(options);
-    res.json({ success: true, order, key: process.env.RAZORPAY_KEY_ID });
+    await SubscriptionOrder.create({
+      userId: user._id,
+      orderId: order.id,
+      plan,
+      billingDetails: billing,
+      supplierDetails,
+      ...gst,
+      status: "created"
+    });
+    return res.json({
+      success: true,
+      order,
+      key: process.env.RAZORPAY_KEY_ID,
+      billingDetails: billing,
+      priceBreakdown: gst
+    });
   } catch (err) {
-    res.status(500).json({ success: false, message: "Unable to create order" });
+    console.error("Create subscription order error:", err);
+    return res.status(500).json({
+      success: false,
+      message: "Unable to create order"
+    });
   }
 });
 
 /* ================= 7.3 VERIFY RAZORPAY PAYMENT ================= */
 
-app.post("/verifyPayment", async (req, res) => {
+app.post("/verifyPayment", verifyToken, async (req, res) => {
+  let session;
   try {
-    const { razorpay_order_id, razorpay_payment_id, razorpay_signature, plan, userId } = req.body;
-    if ( !razorpay_order_id || !razorpay_payment_id || !razorpay_signature || !plan || !userId ) {
-      return res.status(400).json({ success: false, message: "Missing payment details" });
+    const { razorpay_order_id, razorpay_payment_id, razorpay_signature } = req.body;
+    const userId = req.authUserId;
+    if (
+      typeof razorpay_order_id !== "string" ||
+      typeof razorpay_payment_id !== "string" ||
+      typeof razorpay_signature !== "string" ||
+      !/^order_[a-zA-Z0-9]+$/.test(razorpay_order_id) ||
+      !/^pay_[a-zA-Z0-9]+$/.test(razorpay_payment_id) ||
+      !/^[a-fA-F0-9]{64}$/.test(razorpay_signature)
+    ) {
+      return res.status(400).json({ success: false, message: "Invalid payment details" });
     }
-    let user = await User.findById(userId);
-    if (!user) {
-      return res.status(404).json({ success: false, message: "User not found" });
+    // 1. Find original order
+    const savedOrder = await SubscriptionOrder.findOne({
+      orderId: razorpay_order_id,
+      userId
+    });
+    if (!savedOrder) {
+      return res.status(404).json({ success: false, message: "Subscription order not found" });
     }
-    if (user.role !== "company" && user.usedBy) {
-      const companyUser = await User.findById(user.usedBy);
-      if (companyUser) {
-        user = companyUser;
-      }
-    }
+    // 2. Verify payment signature
     const expectedSignature = crypto
-      .createHmac( "sha256", process.env.RAZORPAY_KEY_SECRET )
-      .update( `${razorpay_order_id}|${razorpay_payment_id}` )
+      .createHmac(
+        "sha256",
+        process.env.RAZORPAY_KEY_SECRET
+      )
+      .update(
+        `${savedOrder.orderId}|${razorpay_payment_id}`
+      )
       .digest("hex");
-    if ( expectedSignature !== razorpay_signature ) {
+    const signatureValid = crypto.timingSafeEqual(
+      Buffer.from(expectedSignature, "hex"),
+      Buffer.from(razorpay_signature, "hex")
+    );
+    if (!signatureValid) {
       return res.status(400).json({ success: false, message: "Invalid payment signature" });
     }
-    let amount = 0;
-    let durationDays = 0;
-    switch (plan) {
-      case "6months":
-        amount = 3999;
-        durationDays = 182;
-        break;
-      case "yearly":
-        amount = 6999;
-        durationDays = 365;
-        break;
-      default:
-        return res.status(400).json({ success: false, message: "Invalid subscription plan" });
-    }
-    const existingPayment = await SubscriptionPayment.findOne({ paymentId: razorpay_payment_id });
+    // 3. Check already verified payment
+    const existingPayment = await SubscriptionPayment.findOne({
+      userId,
+      orderId: savedOrder.orderId,
+      paymentId: razorpay_payment_id
+    });
     if (existingPayment) {
-      return res.json({
-        success: true,
-        message: "Payment already verified",
-        payment: existingPayment
-      });
+      return res.json({ success: true, message: "Payment already verified", payment: existingPayment });
     }
-    const subscriptionStart = new Date();
-    const subscriptionEnd = new Date(
-      subscriptionStart.getTime() +
-      durationDays *
-        24 *
-        60 *
-        60 *
-        1000
+    // 4. Fetch actual Razorpay payment
+    const razorpayPayment = await razorpay.payments.fetch(
+      razorpay_payment_id
     );
-    const invoiceCount = await SubscriptionPayment.countDocuments();
-    const invoiceNumber = `HAT-INV-${String(invoiceCount + 1).padStart(5, "0")}`;
-    user.subscription = {
-      ...(user.subscription?.toObject
-        ? user.subscription.toObject()
-        : user.subscription || {}),
-      plan,
-      payment: true,
-      subscriptionStart,
-      subscriptionEnd,
-      paymentId: razorpay_payment_id,
-      orderId: razorpay_order_id,
-      paused: false,
-      pausedAt: null,
-      totalPausedMs: 0
-    };
-    await user.save();
-    const payment = new SubscriptionPayment({
+    if (
+      razorpayPayment.order_id !== savedOrder.orderId ||
+      razorpayPayment.amount !== savedOrder.totalPaise ||
+      razorpayPayment.currency !== "INR"
+    ) {
+      return res.status(400).json({ success: false, message: "Payment amount or order mismatch" });
+    }
+    if (razorpayPayment.status !== "captured") {
+      return res.status(409).json({ success: false, message: "Payment capture is pending", code: "PAYMENT_PENDING" });
+    }
+    // 5. Start MongoDB transaction
+    session = await mongoose.startSession();
+    let payment;
+    let user;
+    let newlyVerified = false;
+    await session.withTransaction(async () => {
+      newlyVerified = false;
+      // Duplicate payment protection
+      const duplicate = await SubscriptionPayment.findOne({
+        $or: [
+          { paymentId: razorpay_payment_id },
+          { orderId: savedOrder.orderId }
+        ]
+      }).session(session);
+      if (duplicate) {
+        if (
+          String(duplicate.userId) !== String(userId) ||
+          duplicate.orderId !== savedOrder.orderId ||
+          duplicate.paymentId !== razorpay_payment_id
+        ) {
+          throw new Error("Payment ownership mismatch");
+        }
+        payment = duplicate;
+        return;
+      }
+      const order = await SubscriptionOrder.findOneAndUpdate(
+        {
+          _id: savedOrder._id,
+          userId,
+          status: "created"
+        },
+        {
+          $set: {
+            status: "paid",
+            paymentId: razorpay_payment_id
+          }
+        },
+        {
+          new: true,
+          session
+        }
+      );
+      if (!order) {
+        throw new Error("Order already processed");
+      }
+      user = await User.findById(userId).session(session);
+      if (!user) {
+        throw new Error("User not found");
+      }
+      // 6. Calculate subscription period
+      const plan = order.plan;
+      const durationDays = plan === "6months" ? 182 : 365;
+      const now = new Date();
+      const currentEnd = user.subscription?.subscriptionEnd;
+      const subscriptionStart =
+        user.subscription?.payment === true &&
+        currentEnd &&
+        new Date(currentEnd) > now
+          ? new Date(currentEnd)
+          : now;
+      const subscriptionEnd = new Date(
+        subscriptionStart.getTime() +
+        durationDays * 24 * 60 * 60 * 1000
+      );
+      // 7. Generate unique invoice number
+      const invoiceNumber = await generateInvoiceNumber(session);
+      // 8. Activate subscription
+      user.subscription = {
+        ...(user.subscription?.toObject
+          ? user.subscription.toObject()
+          : user.subscription || {}),
+        plan,
+        payment: true,
+        subscriptionStart,
+        subscriptionEnd,
+        paymentId: razorpay_payment_id,
+        orderId: savedOrder.orderId,
+        paused: false,
+        pausedAt: null,
+        totalPausedMs: 0
+      };
+      user.billingDetails = order.billingDetails.toObject();
+      await user.save({ session });
+      // 9. Save payment and GST details
+      payment = new SubscriptionPayment({
         userId: user._id,
         plan,
-        amount,
+        amount: order.totalAmount,
+        baseAmount: order.baseAmount,
+        gstRate: order.gstRate,
+        cgst: order.cgst,
+        sgst: order.sgst,
+        igst: order.igst,
+        totalGST: order.totalGST,
+        totalAmount: order.totalAmount,
+        taxType: order.taxType,
+        billingDetails: order.billingDetails.toObject(),
+        supplierDetails: order.supplierDetails.toObject(),
         paymentId: razorpay_payment_id,
-        orderId: razorpay_order_id,
-        paidAt: new Date(),
+        orderId: savedOrder.orderId,
+        paidAt: now,
         subscriptionStart,
         subscriptionEnd,
         invoiceNumber
       });
-    await payment.save();
-    try {
-      const planName = plan === "6months" ? "6-month" : "1-year";
-      await sendSubscriptionFCM(
-        user,
-        "payment_success",
-        "Payment Successful",
-        `Your Hatvisor ${planName} subscription payment was successful. Your plan is now active.`
-      );
-    } catch (fcmError) {
-      console.error("Payment success FCM error:", fcmError);
-    }
-    res.json({
-      success: true,
-      message: "Payment verified successfully",
-      payment: {
-        _id: payment._id,
-        userId: payment.userId,
-        plan: payment.plan,
-        amount: payment.amount,
-        paymentId: payment.paymentId,
-        orderId: payment.orderId,
-        paidAt: payment.paidAt,
-        subscriptionStart: payment.subscriptionStart,
-        subscriptionEnd: payment.subscriptionEnd,
-        invoiceNumber: payment.invoiceNumber
+      await payment.save({ session });
+      newlyVerified = true;
+    });
+    // 10. Firebase notification after transaction
+    if (newlyVerified && user) {
+      try {
+        const planName =
+          payment.plan === "6months"
+            ? "6-month"
+            : "1-year";
+        await sendSubscriptionFCM(
+          user,
+          "payment_success",
+          "Payment Successful",
+          `Your Hatvisor ${planName} subscription payment was successful. Your subscription has been updated.`
+        );
+      } catch (fcmError) {
+        console.error("Payment success FCM error:", fcmError);
       }
+    }
+    return res.json({
+      success: true,
+      message: newlyVerified
+        ? "Payment verified successfully"
+        : "Payment already verified",
+      payment
     });
   } catch (err) {
-    res.status(500).json({ success: false, message: "Payment verification failed" });
+    // Handle concurrent duplicate requests
+    if (err.code === 11000) {
+      const existing = await SubscriptionPayment.findOne({
+        userId: req.authUserId,
+        orderId: req.body.razorpay_order_id,
+        paymentId: req.body.razorpay_payment_id
+      });
+      if (existing) {
+        return res.json({ success: true, message: "Payment already verified", payment: existing });
+      }
+    }
+    console.error("Payment verification error:", err);
+    return res.status(500).json({ success: false, message: "Payment verification failed" });
+  } finally {
+    if (session) {
+      await session.endSession();
+    }
   }
 });
 
 /* ================= 7.4 SUBSCRIPTION PAYMENT HISTORY ================= */
 
-app.get("/subscriptionHistory/:userId", async (req, res) => {
+app.get("/subscriptionHistory/:userId", verifyToken, async (req, res) => {
   try {
-    let user = await User.findById(req.params.userId);
-    if (!user) {
-      return res.status(404).json({
-        success: false,
-        message: "User not found"
-      });
+    const userId = req.authUserId;
+    if (!mongoose.Types.ObjectId.isValid(userId) || !mongoose.Types.ObjectId.isValid(req.params.userId)) {
+      return res.status(400).json({ success: false, message: "Invalid user ID" });
     }
-    if (user.role !== "company" && user.usedBy) {
-      const companyUser = await User.findById(user.usedBy);
-      if (companyUser) {
-        user = companyUser;
-      }
+    if (String(userId) !== String(req.params.userId)) {
+      return res.status(403).json({ success: false, message: "Access denied" });
+    }
+    const user = await User.findById(userId)
+      .select("_id");
+    if (!user) {
+      return res.status(404).json({ success: false, message: "User not found" });
     }
     const payments = await SubscriptionPayment
       .find({
@@ -8461,265 +9003,682 @@ app.get("/subscriptionHistory/:userId", async (req, res) => {
         paidAt: -1
       })
       .lean();
-    res.json({ success: true, payments });
+    res.setHeader("Cache-Control", "private, no-store");
+    return res.json({ success: true, payments });
   } catch (err) {
-    res.status(500).json({ success: false, message: "Unable to fetch payment history" });
+    console.error("Subscription history error:", err);
+    return res.status(500).json({ success: false, message: "Unable to fetch payment history" });
   }
 });
 
+/* ================= AMOUNT IN WORDS ================= */
+
+function amountInWords(amount) {
+  const ones = [
+    "", "One", "Two", "Three", "Four",
+    "Five", "Six", "Seven", "Eight", "Nine",
+    "Ten", "Eleven", "Twelve", "Thirteen",
+    "Fourteen", "Fifteen", "Sixteen",
+    "Seventeen", "Eighteen", "Nineteen"
+  ];
+  const tens = [
+    "", "", "Twenty", "Thirty", "Forty",
+    "Fifty", "Sixty", "Seventy", "Eighty", "Ninety"
+  ];
+  function convert(n) {
+    if (n === 0) return "";
+    if (n < 20) return ones[n];
+    if (n < 100) {
+      return tens[Math.floor(n / 10)] +
+        (n % 10 ? " " + ones[n % 10] : "");
+    }
+    if (n < 1000) {
+      return ones[Math.floor(n / 100)] +
+        " Hundred" +
+        (n % 100 ? " " + convert(n % 100) : "");
+    }
+    if (n < 100000) {
+      return convert(Math.floor(n / 1000)) +
+        " Thousand" +
+        (n % 1000 ? " " + convert(n % 1000) : "");
+    }
+    if (n < 10000000) {
+      return convert(Math.floor(n / 100000)) +
+        " Lakh" +
+        (n % 100000 ? " " + convert(n % 100000) : "");
+    }
+    return convert(Math.floor(n / 10000000)) +
+      " Crore" +
+      (n % 10000000 ? " " + convert(n % 10000000) : "");
+  }
+  const totalPaise = Math.round(Number(amount) * 100);
+  if (!Number.isSafeInteger(totalPaise) || totalPaise < 0) {
+    throw new Error("Invalid invoice amount");
+  }
+  const rupees = Math.floor(totalPaise / 100);
+  const paise = totalPaise % 100;
+  return (
+    (convert(rupees) || "Zero") +
+    (rupees === 1 ? " Rupee" : " Rupees") +
+    (paise
+      ? " and " + convert(paise) + (paise === 1 ? " Paisa" : " Paise")
+      : "") +
+    " Only"
+  );
+}
+
 /* ================= 7.5 GENERATE SUBSCRIPTION INVOICE ================= */
 
-app.get("/invoice/:paymentId", async (req, res) => {
+app.get("/invoice/:paymentId", verifyToken, async (req, res) => {
   try {
+    // 1. VERIFY PAYMENT OWNERSHIP
     const payment = await SubscriptionPayment.findOne({
-      paymentId: req.params.paymentId
-    });
+      paymentId: req.params.paymentId,
+      userId: req.authUserId
+    }).lean();
     if (!payment) {
       return res.status(404).json({ success: false, message: "Payment not found" });
     }
-    const user = await User.findById(payment.userId);
-    if (!user) {
-      return res.status(404).json({ success: false, message: "Subscriber not found" });
+    // 2. READ ORIGINAL GST DETAILS
+    const hasGST =
+      Number.isFinite(payment.baseAmount) &&
+      Number.isFinite(payment.gstRate) &&
+      Number.isFinite(payment.totalGST) &&
+      Number.isFinite(payment.totalAmount);
+    const gstRate = hasGST ? payment.gstRate : 0;
+    const baseAmount = hasGST
+      ? payment.baseAmount
+      : payment.amount;
+    const cgst = hasGST ? payment.cgst || 0 : 0;
+    const sgst = hasGST ? payment.sgst || 0 : 0;
+    const igst = hasGST ? payment.igst || 0 : 0;
+    const totalGST = hasGST
+      ? payment.totalGST
+      : 0;
+    const totalAmount = hasGST
+      ? payment.totalAmount
+      : payment.amount;
+    const invoiceTitle = hasGST
+      ? "TAX INVOICE"
+      : "SUBSCRIPTION INVOICE";
+    // 3. ORIGINAL SUPPLIER DETAILS
+    const supplier = payment.supplierDetails || {};
+    if (
+      hasGST &&
+      (
+        !supplier.companyName ||
+        !supplier.address ||
+        !supplier.gstin ||
+        !supplier.stateCode ||
+        !supplier.sacCode
+      )
+    ) {
+      return res.status(409).json({ success: false, message: "Original invoice supplier details are missing" });
     }
-    res.setHeader( "Content-Type", "application/pdf" );
-    res.setHeader( "Content-Disposition", `inline; filename="${payment.invoiceNumber}.pdf"` );
+    // 4. ORIGINAL CUSTOMER BILLING DETAILS
+    let billing = payment.billingDetails || {};
+    // Legacy non-GST payment support only
+    if (!hasGST && !billing.companyName) {
+      const user = await User.findById(payment.userId)
+        .select("name companyName address")
+        .lean();
+      billing = {
+        companyName: user?.companyName || user?.name || "-",
+        address: user?.address || "",
+        state: "",
+        stateCode: "",
+        gstin: ""
+      };
+    }
+    if (
+      hasGST &&
+      (!billing.companyName || !billing.address || !billing.stateCode)
+    ) {
+      return res.status(409).json({ success: false, message: "Original customer billing details are missing" });
+    }
+    // 5. PLAN DETAILS
+    const planName = payment.plan === "6months"
+      ? "6 Months Subscription"
+      : "1 Year Subscription";
+    const duration = payment.plan === "6months"
+      ? "182 Days"
+      : "365 Days";
+    // 6. FORMAT HELPERS
+    const formatMoney = (value) =>
+      "Rs. " + Number(value).toLocaleString("en-IN", {
+        minimumFractionDigits: 2,
+        maximumFractionDigits: 2
+      });
+    const formatDate = (value) =>
+      new Date(value).toLocaleDateString("en-IN", {
+        day: "2-digit",
+        month: "short",
+        year: "numeric",
+        timeZone: "Asia/Kolkata"
+      });
+    const totalInWords = amountInWords(totalAmount);
+    // 7. PDF DOCUMENT SETTINGS
     const doc = new PDFDocument({
       size: "A4",
-      margin: 45
+      margin: 40,
+      info: {
+        Title: `${invoiceTitle} ${payment.invoiceNumber}`,
+        Author: "Hatvisor",
+        Subject: "Hatvisor Subscription Invoice"
+      }
     });
-    doc.pipe(res);
-    const letterheadPath = path.join( __dirname, "invoice-letterhead.png" );
-    const logoPath = path.join( __dirname, "invoice-logo.png" );
-    if (fs.existsSync(letterheadPath)) {
-      doc.image(
-        letterheadPath,
-        0,
-        0,
-        {
-          width: 595.28,
-          height: 841.89
-        }
-      );
-    } else if (fs.existsSync(logoPath)) {
-      doc.image(
-        logoPath,
-        45,
-        40,
-        {
-          fit: [130, 70]
-        }
-      );
-    } else {
+    const brandColor = "#2D4357";
+    const textColor = "#222222";
+    const mutedColor = "#666666";
+    const borderColor = "#DDDDDD";
+    const left = 40;
+    const right = doc.page.width - 40;
+    const contentWidth = right - left;
+    // Buffer PDF before sending the response
+    const chunks = [];
+    const pdfReady = new Promise((resolve, reject) => {
+      doc.on("data", chunk => chunks.push(chunk));
+      doc.on("end", () => resolve(Buffer.concat(chunks)));
+      doc.on("error", reject);
+    });
+    // 8. DRAWING HELPERS
+    function line(y) {
       doc
-        .fontSize(24)
-        .font("Helvetica-Bold")
-        .text(
-          "HATVISOR",
-          45,
-          50
-        );
+        .moveTo(left, y)
+        .lineTo(right, y)
+        .lineWidth(0.7)
+        .strokeColor(borderColor)
+        .stroke();
     }
-    const topPosition =
-      fs.existsSync(letterheadPath)
-        ? 180
-        : 130;
+    function write(
+      value,
+      x,
+      y,
+      width,
+      size = 10,
+      bold = false,
+      color = textColor,
+      align = "left"
+    ) {
       doc
-        .fontSize(22)
-        .font("Helvetica-Bold")
-        .text(
-          "SUBSCRIPTION INVOICE",
-          45,
-          topPosition
-        );
-      doc
-        .fontSize(10)
-        .font("Helvetica")
-        .fillColor("#555555")
-        .text(
-          `Invoice No: ${payment.invoiceNumber}`,
-          45,
-          topPosition + 35
-        );
-      doc.text(
-        `Invoice Date: ${new Date(
-          payment.paidAt
-        ).toLocaleDateString("en-IN")}`,
+        .font(bold ? "Helvetica-Bold" : "Helvetica")
+        .fontSize(size)
+        .fillColor(color)
+        .text(String(value ?? ""), x, y, {
+          width,
+          align
+        });
+      return doc.y;
+    }
+    // 9. HEADER AND LOGO
+    const logoPath = path.join(
+      __dirname,
+      "invoice-logo.png"
+    );
+    if (fs.existsSync(logoPath)) {
+      doc.image(logoPath, left, 40, {
+        fit: [145, 55]
+      });
+    } else {
+      write(
+        "HATVISOR",
+        left,
         45,
-        topPosition + 50
+        240,
+        24,
+        true,
+        brandColor
       );
-      doc.fillColor("#000000");
-    const customerTop = topPosition + 100;
-      doc
-        .fontSize(12)
-        .font("Helvetica-Bold")
-        .text(
-          "Subscriber Details",
-          45,
-          customerTop
+    }
+    write(
+      invoiceTitle,
+      305,
+      45,
+      right - 305,
+      22,
+      true,
+      brandColor,
+      "right"
+    );
+    write(
+      `Invoice No: ${payment.invoiceNumber}`,
+      305,
+      77,
+      right - 305,
+      10,
+      true,
+      textColor,
+      "right"
+    );
+    write(
+      `Date: ${formatDate(payment.paidAt)}`,
+      305,
+      94,
+      right - 305,
+      10,
+      false,
+      mutedColor,
+      "right"
+    );
+    write(
+      "PAID",
+      305,
+      112,
+      right - 305,
+      11,
+      true,
+      "#16803D",
+      "right"
+    );
+    // 10. SUPPLIER INFORMATION
+    let supplierY = 108;
+    const supplierWidth = 245;
+    supplierY = write(
+      supplier.companyName || "Hatvisor",
+      left,
+      supplierY,
+      supplierWidth,
+      11,
+      true
+    ) + 4;
+    if (supplier.address) {
+      supplierY = write(
+        supplier.address,
+        left,
+        supplierY,
+        supplierWidth,
+        9
+      ) + 4;
+    }
+    if (supplier.gstin) {
+      supplierY = write(
+        `GSTIN: ${supplier.gstin}`,
+        left,
+        supplierY,
+        supplierWidth,
+        9,
+        true
+      ) + 3;
+    }
+    if (supplier.state) {
+      supplierY = write(
+        `State: ${supplier.state} (${supplier.stateCode})`,
+        left,
+        supplierY,
+        supplierWidth,
+        9
+      ) + 3;
+    }
+    if (supplier.email) {
+      supplierY = write(
+        `Email: ${supplier.email}`,
+        left,
+        supplierY,
+        supplierWidth,
+        9
+      ) + 3;
+    }
+    if (supplier.phone) {
+      supplierY = write(
+        `Phone: ${supplier.phone}`,
+        left,
+        supplierY,
+        supplierWidth,
+        9
+      ) + 3;
+    }
+    let y = Math.max(supplierY + 12, 150);
+    doc
+      .rect(left, y, contentWidth, 2)
+      .fill(brandColor);
+    y += 18;
+    // 11. BILL TO AND SUBSCRIPTION DETAILS
+    const columnGap = 25;
+    const columnWidth = (contentWidth - columnGap) / 2;
+    const secondColumn = left + columnWidth + columnGap;
+    write(
+      "BILL TO",
+      left,
+      y,
+      columnWidth,
+      11,
+      true,
+      brandColor
+    );
+    write(
+      "SUBSCRIPTION DETAILS",
+      secondColumn,
+      y,
+      columnWidth,
+      11,
+      true,
+      brandColor
+    );
+    let billingY = y + 22;
+    billingY = write(
+      billing.companyName || "-",
+      left,
+      billingY,
+      columnWidth,
+      11,
+      true
+    ) + 4;
+    billingY = write(
+      billing.address || "-",
+      left,
+      billingY,
+      columnWidth,
+      10
+    ) + 4;
+    if (hasGST) {
+      billingY = write(
+        `GSTIN: ${billing.gstin || "Not provided"}`,
+        left,
+        billingY,
+        columnWidth,
+        9
+      ) + 4;
+      billingY = write(
+        `Place of Supply: ${billing.state} (${billing.stateCode})`,
+        left,
+        billingY,
+        columnWidth,
+        9
+      ) + 4;
+    }
+    let subscriptionY = y + 22;
+    const subscriptionLines = [
+      `Plan: ${planName}`,
+      `Duration: ${duration}`,
+      `Start Date: ${formatDate(payment.subscriptionStart)}`,
+      `End Date: ${formatDate(payment.subscriptionEnd)}`
+    ];
+    for (const item of subscriptionLines) {
+      subscriptionY = write(
+        item,
+        secondColumn,
+        subscriptionY,
+        columnWidth,
+        10
+      ) + 5;
+    }
+    y = Math.max(billingY, subscriptionY) + 18;
+    // Allow a new page if the billing address is very long
+    if (y > 475) {
+      doc.addPage();
+      y = 40;
+    }
+    // 12. SUBSCRIPTION DESCRIPTION TABLE
+    const serialX = left + 10;
+    const descriptionX = left + 55;
+    const amountX = right - 135;
+    const descriptionWidth = amountX - descriptionX - 10;
+    doc
+      .rect(left, y, contentWidth, 32)
+      .fill(brandColor);
+    write(
+      "S.No",
+      serialX,
+      y + 10,
+      40,
+      10,
+      true,
+      "#FFFFFF"
+    );
+    write(
+      "Subscription Description",
+      descriptionX,
+      y + 10,
+      descriptionWidth,
+      10,
+      true,
+      "#FFFFFF"
+    );
+    write(
+      "Amount (INR)",
+      amountX,
+      y + 10,
+      125,
+      10,
+      true,
+      "#FFFFFF",
+      "right"
+    );
+    y += 32;
+    doc
+      .rect(left, y, contentWidth, 58)
+      .lineWidth(0.7)
+      .strokeColor(borderColor)
+      .stroke();
+    write(
+      "01",
+      serialX,
+      y + 14,
+      40,
+      10
+    );
+    write(
+      `Hatvisor - ${planName}`,
+      descriptionX,
+      y + 12,
+      descriptionWidth,
+      10,
+      true
+    );
+    if (hasGST) {
+      write(
+        `SAC: ${supplier.sacCode}`,
+        descriptionX,
+        y + 32,
+        descriptionWidth,
+        9,
+        false,
+        mutedColor
+      );
+    }
+    write(
+      formatMoney(baseAmount),
+      amountX,
+      y + 15,
+      125,
+      11,
+      true,
+      textColor,
+      "right"
+    );
+    y += 78;
+    // 13. PAYMENT DETAILS
+    const summaryX = right - 235;
+    const paymentWidth = summaryX - left - 15;
+    write(
+      "PAYMENT DETAILS",
+      left,
+      y,
+      paymentWidth,
+      11,
+      true,
+      brandColor
+    );
+    let paymentY = y + 22;
+    const paymentLines = [
+      `Payment ID: ${payment.paymentId}`,
+      `Order ID: ${payment.orderId}`,
+      "Payment Gateway: Razorpay",
+      "Payment Status: PAID"
+    ];
+    for (const item of paymentLines) {
+      paymentY = write(
+        item,
+        left,
+        paymentY,
+        paymentWidth,
+        9
+      ) + 6;
+    }
+    // 14. GST SUMMARY
+    let summaryY = y;
+    function summaryRow(label, amount, bold = false) {
+      write(
+        label,
+        summaryX,
+        summaryY,
+        115,
+        10,
+        bold
+      );
+      write(
+        formatMoney(amount),
+        summaryX + 115,
+        summaryY,
+        120,
+        10,
+        bold,
+        textColor,
+        "right"
+      );
+      summaryY += 21;
+    }
+    summaryRow(
+      hasGST ? "Taxable Amount" : "Subscription Amount",
+      baseAmount
+    );
+    if (hasGST) {
+      if (payment.taxType === "INTRASTATE") {
+        summaryRow(
+          `CGST (${gstRate / 2}%)`,
+          cgst
         );
-      doc
-        .fontSize(11)
-        .font("Helvetica")
-        .text(
-          `Name: ${user.name || "-"}`,
-          45,
-          customerTop + 25
+        summaryRow(
+          `SGST (${gstRate / 2}%)`,
+          sgst
         );
-      doc.text(
-        `Company Name: ${user.companyName || "-"}`,
-        45,
-        customerTop + 42
-      );
-      doc.text(
-        `Company Phone: ${user.companyPhone || user.phone || "-"}`,
-        45,
-        customerTop + 59
-      );
-    const tableTop = customerTop + 105;
-      const x1 = 45;
-      const x2 = 95;
-      const x3 = 335;
-      const x4 = 495;
-      doc
-        .rect(
-          x1,
-          tableTop,
-          505,
-          32
-        )
-        .fill("#0F766E");
-      
-doc
-        .fillColor("#ffffff")
-        .fontSize(10)
-        .font("Helvetica-Bold")
-        .text(
-          "S.No",
-          x1 + 8,
-          tableTop + 10
+      } else if (payment.taxType === "INTERSTATE") {
+        summaryRow(
+          `IGST (${gstRate}%)`,
+          igst
         );
-      doc.text(
-        "Subscription",
-        x2 + 8,
-        tableTop + 10
+      }
+      summaryRow(
+        `Total GST (${gstRate}%)`,
+        totalGST,
+        true
       );
-      doc.text(
-        "Duration",
-        x3 + 8,
-        tableTop + 10
-      );
-      doc.text(
-        "Total",
-        x4 + 8,
-        tableTop + 10
-      );
-      doc
-        .fillColor("#000000")
-        .font("Helvetica")
-        .fontSize(10);
-    const planName =
-      payment.plan === "6months"
-        ? "6 Months Subscription"
-        : "1 Year Subscription";
-    const duration =
-      payment.plan === "6months"
-        ? "182 Days"
-        : "365 Days";
-    const rowTop = tableTop + 32;
-      doc
-        .rect(
-          x1,
-          rowTop,
-          505,
-          42
-        )
-        .stroke("#dddddd");
-      doc.text(
-        "1",
-        x1 + 8,
-        rowTop + 14
-      );
-      doc.text(
-        planName,
-        x2 + 8,
-        rowTop + 14
-      );
-      doc.text(
-        duration,
-        x3 + 8,
-        rowTop + 14
-      );
-      doc.text(
-        `Rs. ${payment.amount.toLocaleString(
-          "en-IN"
-        )}`,
-        x4 + 8,
-        rowTop + 14
-      );
-    const detailsTop = rowTop + 80;
-      doc
-        .font("Helvetica-Bold")
-        .fontSize(11)
-        .text(
-          "Payment Details",
-          45,
-          detailsTop
-        );
-      doc
-        .font("Helvetica")
-        .fontSize(10)
-        .text(
-          `Payment ID: ${payment.paymentId}`,
-          45,
-          detailsTop + 25
-        );
-      doc.text(
-        `Order ID: ${payment.orderId}`,
-        45,
-        detailsTop + 42
-      );
-      doc.text(
-        `Subscription Start: ${new Date(
-          payment.subscriptionStart
-        ).toLocaleDateString("en-IN")}`,
-        45,
-        detailsTop + 59
-      );
-      doc.text(
-        `Subscription End: ${new Date(
-          payment.subscriptionEnd
-        ).toLocaleDateString("en-IN")}`,
-        45,
-        detailsTop + 76
-      );
-      doc
-        .font("Helvetica-Bold")
-        .fontSize(14)
-        .text(
-          `Total Paid: Rs. ${payment.amount.toLocaleString(
-            "en-IN"
-          )}`,
-          45,
-          detailsTop + 125
-        );
-      doc
-        .font("Helvetica")
-        .fontSize(9)
-        .fillColor("#777777")
-        .text(
-          "Payment Status: PAID",
-          45,
-          detailsTop + 155
-        );
-      doc.text(
-        "Thank you for subscribing to Hatvisor.",
-        45,
-        detailsTop + 185
-      );
-      doc.end();
+    }
+    // 15. TOTAL PAID
+    doc
+      .rect(summaryX, summaryY, 235, 36)
+      .fill(brandColor);
+    write(
+      "TOTAL PAID",
+      summaryX + 10,
+      summaryY + 12,
+      100,
+      11,
+      true,
+      "#FFFFFF"
+    );
+    write(
+      formatMoney(totalAmount),
+      summaryX + 105,
+      summaryY + 10,
+      120,
+      13,
+      true,
+      "#FFFFFF",
+      "right"
+    );
+    summaryY += 36;
+    y = Math.max(paymentY, summaryY) + 22;
+    // 16. AMOUNT IN WORDS
+    if (y > 690) {
+      doc.addPage();
+      y = 40;
+    }
+    line(y);
+    y += 12;
+    y = write(
+      "Amount in Words",
+      left,
+      y,
+      contentWidth,
+      10,
+      true,
+      brandColor
+    ) + 5;
+    y = write(
+      totalInWords,
+      left,
+      y,
+      contentWidth,
+      10
+    ) + 12;
+    if (hasGST) {
+      y = write(
+        "Reverse Charge: No",
+        left,
+        y,
+        contentWidth,
+        9
+      ) + 10;
+    }
+    // 17. FOOTER
+    if (y > 730) {
+      doc.addPage();
+      y = 40;
+    }
+    const footerY = Math.max(y + 10, 740);
+    doc
+      .moveTo(left, footerY)
+      .lineTo(right, footerY)
+      .lineWidth(1)
+      .strokeColor(brandColor)
+      .stroke();
+    write(
+      "Thank you for subscribing to Hatvisor.",
+      left,
+      footerY + 12,
+      contentWidth,
+      10,
+      true,
+      brandColor,
+      "center"
+    );
+    write(
+      "This is a computer-generated invoice.",
+      left,
+      footerY + 30,
+      contentWidth,
+      8,
+      false,
+      mutedColor,
+      "center"
+    );
+    // 18. COMPLETE PDF AND SEND RESPONSE
+    doc.end();
+    const pdfBuffer = await pdfReady;
+    const safeInvoiceNumber =
+      String(payment.invoiceNumber)
+        .replace(/[^a-zA-Z0-9_-]/g, "-");
+    res.setHeader(
+      "Content-Type",
+      "application/pdf"
+    );
+    res.setHeader(
+      "Content-Disposition",
+      `inline; filename="${safeInvoiceNumber}.pdf"`
+    );
+    res.setHeader(
+      "Cache-Control",
+      "private, no-store"
+    );
+    return res.send(pdfBuffer);
   } catch (err) {
+    console.error("Invoice generation error:", err);
     if (!res.headersSent) {
-      res.status(500).json({ success: false, message: "Unable to generate invoice" });
+      return res.status(500).json({
+        success: false,
+        message: "Unable to generate invoice"
+      });
     }
   }
 });
