@@ -1547,6 +1547,73 @@ const GST_STATES = Object.freeze({
   "38": "Ladakh"
 });
 
+/* ================= AUTO DETECT COMPANY BILLING LOCATION ================= */
+
+async function getCompanyBillingLocation(companyLocation) {
+  const result = { address: "", state: "", stateCode: "" };
+  if (!companyLocation) return result;
+  const city = String(companyLocation.city || "").trim();
+  result.address = city;
+  const lat = companyLocation.lat;
+  const lng = companyLocation.lng;
+  if (!Number.isFinite(lat) || !Number.isFinite(lng) || Math.abs(lat) > 90 || Math.abs(lng) > 180) {
+    return result;
+  }
+  if (!process.env.BIGDATACLOUD_API_KEY) {
+      return result;
+  }
+  try {
+    const response = await axios.get(
+        "https://api-bdc.net/data/reverse-geocode",
+        {
+            params: {
+                latitude: lat,
+                longitude: lng,
+                localityLanguage: "en",
+                key: process.env.BIGDATACLOUD_API_KEY
+            },
+            timeout: 8000
+        }
+    );
+    const data = response.data || {};
+    if (data.countryCode !== "IN") {
+      return result;
+    }
+    const detectedState = String(data.principalSubdivision || "").trim();
+    const normalizeState = (value) =>
+      String(value || "")
+      .toLowerCase()
+      .replace(/&/g, "and")
+      .replace(/[^a-z]/g, "");
+    const stateEntry = Object.entries(GST_STATES).find(
+      ([code, name]) => normalizeState(name) === normalizeState(detectedState)
+    );
+    if (stateEntry) {
+      result.stateCode = stateEntry[0];
+      result.state = stateEntry[1];
+    }
+    const addressParts = [
+      data.locality,
+      data.city || city,
+      detectedState,
+      data.postcode,
+      data.countryName || "India"
+    ]
+    .map(value => String(value || "").trim())
+    .filter(Boolean);
+    result.address = [...new Set(addressParts)]
+      .join(", ")
+      .slice(0, 500);
+    return result;
+  } catch (error) {
+    console.warn(
+      "Company billing location detection failed:",
+      error.response?.status || error.code || "Unknown error"
+    );
+    return result;
+  }
+}
+
 /* ================= VALIDATE GST BILLING DETAILS ================= */
 
 function validateBillingDetails(details) {
@@ -8622,6 +8689,58 @@ app.get("/checkSubscription/:userId", async (req, res) => {
       success: false,
       message: err.message
     });
+  }
+});
+
+/* ================= GET AUTOMATIC SUBSCRIPTION BILLING DETAILS ================= */
+
+app.get("/subscriptionBillingDetails", verifyToken, async (req, res) => {
+  try {
+    const user = await User.findById(req.authUserId)
+    .select(
+      "role companyName address companyLocation billingDetails"
+    )
+    .lean();
+    if (!user) {
+      return res.status(404).json({ success: false, message: "User not found" });
+    }
+    if (user.role !== "company") {
+      return res.status(403).json({ success: false, message: "Access denied" });
+    }
+    const saved = user.billingDetails || {};
+    const hasSavedBilling =
+      Boolean(saved.companyName?.trim()) &&
+      Boolean(saved.address?.trim()) &&
+      Object.hasOwn(GST_STATES, saved.stateCode || "");
+      res.setHeader("Cache-Control", "private, no-store");
+    if (hasSavedBilling) {
+      return res.json({
+        success: true,
+        source: "saved_billing",
+        billingDetails: {
+          companyName: saved.companyName,
+          address: saved.address,
+          state: GST_STATES[saved.stateCode],
+          stateCode: saved.stateCode,
+          gstin: saved.gstin || ""
+        }
+      });
+    }
+    const detectedLocation = await getCompanyBillingLocation(user.companyLocation);
+    return res.json({
+      success: true,
+      source: "company_profile",
+      billingDetails: {
+        companyName: user.companyName || "",
+        address: user.address?.trim() || detectedLocation.address || "",
+        state: detectedLocation.state || "",
+        stateCode: detectedLocation.stateCode || "",
+        gstin: ""
+      }
+    });
+  } catch (error) {
+    console.error("Subscription billing details error:", error.message);
+    return res.status(500).json({ success: false, message: "Unable to load billing details" });
   }
 });
 
