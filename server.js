@@ -1693,8 +1693,8 @@ function getInvoiceSupplierDetails() {
 
 function calculateSubscriptionGST(plan, placeOfSupplyCode) {
   const prices = {
-    "6months": 3999,
-    "yearly": 6999
+    "6months": 1999,
+    "yearly": 2999
   };
   const baseAmount = Object.hasOwn(prices, plan)
     ? prices[plan]
@@ -2033,21 +2033,61 @@ app.put("/updateUser/:id", async(req,res)=>{
   }
 });
 
+/* ================= NORMALIZE S3 IMAGE KEY ================= */
+
+const getS3ImageKey = (imageUrl) => {
+  if (!imageUrl || typeof imageUrl !== "string") {
+    return null;
+  }
+  let key = imageUrl.trim();
+  if (!key) return null;
+  try {
+    if (/^https?:\/\//i.test(key)) {
+      const url = new URL(key);
+      const bucket = process.env.AWS_BUCKET_NAME;
+      const allowedHosts = [
+        `${bucket}.s3.amazonaws.com`,
+        `${bucket}.s3.${process.env.AWS_REGION}.amazonaws.com`
+      ];
+      if (!allowedHosts.includes(url.hostname)) {
+        return null;
+      }
+      key = decodeURIComponent(url.pathname);
+    }
+    key = key.replace(/^\/+/, "");
+    if (!key.includes("/")) {
+      key = `uploads/${key}`;
+    }
+    if (!/^uploads\/\d+-\d+\.[a-zA-Z0-9]+$/.test(key)) {
+      return null;
+    }
+    return key;
+  } catch (err) {
+    console.error("Invalid S3 image path:", err);
+    return null;
+  }
+};
+
 /* ================= DELETE OLD IMAGES ================= */
 
-const deleteOldImageFromS3 = async (imageUrl) => {
-  if (!imageUrl) return;
+const deleteOldImageFromS3 = async (oldImage, newImage) => {
+  const oldKey = getS3ImageKey(oldImage);
+  const newKey = getS3ImageKey(newImage);
+  if (!oldKey || oldKey === newKey) {
+    return false;
+  }
   try {
-    const fileName = path.basename(imageUrl);
-    const s3Key = imageUrl.includes("uploads/") ? imageUrl : `uploads/${fileName}`;
-    const deleteCommand = new DeleteObjectCommand({
-      Bucket: process.env.AWS_BUCKET_NAME,
-      Key: s3Key,
-    });
-    await s3.send(deleteCommand);
-    console.log(`🗑️ Deleted old file from S3: ${s3Key}`);
+    await s3.send(
+      new DeleteObjectCommand({
+        Bucket: process.env.AWS_BUCKET_NAME,
+        Key: oldKey
+      })
+    );
+    console.log("S3 delete request successful:", oldKey);
+    return true;
   } catch (err) {
-    console.error("Old image delete from S3 failed buddy:", err);
+    console.error("S3 deletion failed:", oldKey, err);
+    return false;
   }
 };
 
@@ -2059,15 +2099,16 @@ app.post("/uploadDP/:id", upload.single("dp"), async(req,res) => {
       return res.status(400).json({ message: "No file uploaded buddy!" });
     }
     const existingUser = await User.findById(req.params.id);
-    if (existingUser && existingUser.profilePic) {
-      await deleteOldImageFromS3(existingUser.profilePic);
-    }
+    const oldImage = existingUser?.profilePic || "";
     const profileUrl = req.file.key;
     const user = await User.findByIdAndUpdate(
       req.params.id,
       { profilePic:profileUrl },
       { returnDocument: 'after' }
     );
+    if (user && oldImage) {
+      await deleteOldImageFromS3(oldImage, profileUrl);
+    }
     res.json(user);
   }catch(err){
     console.log(err);
@@ -2082,19 +2123,78 @@ app.post("/uploadCompanyCover/:id", upload.single("cover"), async (req, res) => 
     if (!req.file) {
       return res.status(400).json({ message: "No file uploaded buddy!" });
     }
-    const existingUser = await User.findById(req.params.id);
-    if (existingUser && existingUser.companyCover) {
-      await deleteOldImageFromS3(existingUser.companyCover);
-    }
+    const companyId = req.params.id;
     const coverUrl = req.file.key;
-    const user = await User.findByIdAndUpdate(
-      req.params.id,
-      { companyCover: coverUrl },
-      { returnDocument: 'after' }
+    const existingUser = await User.findOne({
+      _id: companyId,
+      role: "company"
+    });
+    if (!existingUser) {
+      await deleteOldImageFromS3(coverUrl);
+      return res.status(404).json({ message: "Company not found" });
+    }
+    const companyFilter = {
+      $or: [
+        {
+          _id: companyId,
+          role: "company"
+        },
+        {
+          usedBy: String(companyId),
+          role: "customer",
+          subRole: {
+            $exists: true,
+            $nin: ["", null]
+          }
+        }
+      ]
+    };
+    const companyUsers = await User.find(
+      companyFilter
+    ).select("companyCover").lean();
+    const oldCovers = new Set(
+      companyUsers
+        .map(u => u.companyCover)
+        .filter(Boolean)
     );
+    const updateResult = await User.updateMany(
+      companyFilter,
+      {
+        $set: {
+          companyCover: coverUrl
+        }
+      }
+    );
+    if (updateResult.matchedCount === 0) {
+      return res.status(404).json({ message: "Company update failed" });
+    }
+    for (const oldCover of oldCovers) {
+      const oldKey = getS3ImageKey(oldCover);
+      const newKey = getS3ImageKey(coverUrl);
+      if (!oldKey || oldKey === newKey) continue;
+      const stillUsed = await User.exists({
+        companyCover: {
+          $in: [
+            oldCover,
+            oldKey,
+            path.basename(oldKey),
+            `https://${process.env.AWS_BUCKET_NAME}.s3.${process.env.AWS_REGION}.amazonaws.com/${oldKey}`,
+            `https://${process.env.AWS_BUCKET_NAME}.s3.amazonaws.com/${oldKey}`
+          ]
+        }
+      });
+      if (!stillUsed) {
+        await deleteOldImageFromS3(
+          oldCover,
+          coverUrl
+        );
+      }
+    }
+    const user = await User.findById(companyId);
+    console.log("Company cover synchronized:", updateResult.modifiedCount, "users");
     res.json(user);
   } catch (err) {
-    console.log(err);
+    console.error("Company Cover Upload Error:", err);
     res.status(500).json({ message: "Cover image upload failed" });
   }
 });
@@ -2107,15 +2207,16 @@ app.post("/uploadCompanyLogo/:id", upload.single("logo"), async(req,res) => {
     return res.status(400).json({message:"No file"});
   }
   const existingUser = await User.findById(req.params.id);
-  if (existingUser && existingUser.companyLogo) {
-    await deleteOldImageFromS3(existingUser.companyLogo);
-  }
+  const oldImage = existingUser?.companyLogo || "";
   const logoUrl = req.file.key;
   const user = await User.findByIdAndUpdate(
     req.params.id,
     { companyLogo: logoUrl },
     { returnDocument: 'after' }
   );
+  if (user && oldImage) {
+    await deleteOldImageFromS3(oldImage, logoUrl);
+  }
   res.json(user);
   }catch(err){
     console.log(err);
@@ -2129,73 +2230,93 @@ app.put("/updateProjectCover/:projectId", upload.single("cover"), async (req, re
   try {
     const projectId = req.params.projectId;
     if (!req.file) {
-      return res.status(400).json({
-        msg: "No image file provided"
-      });
+      return res.status(400).json({ msg: "No image file provided" });
     }
+    if (!mongoose.Types.ObjectId.isValid(projectId)) {
+      await deleteOldImageFromS3(req.file.key);
+      return res.status(400).json({ msg: "Invalid project ID" });
+    }
+    const projectObjectId = new mongoose.Types.ObjectId(projectId);
     const newCoverFilename = path.basename(req.file.key);
-    const existingUserDoc = await User.findOne({
-      "projectData._id": projectId
-    });
-    if (!existingUserDoc) {
-      return res.status(404).json({
-        msg: "Project not found"
-      });
+    const projectFilter = {
+      $or: [
+        { "projectData._id": projectObjectId },
+        { "projectData.projectId": projectObjectId }
+      ]
+    };
+    const existingUsers = await User.find(
+      projectFilter
+    ).select("projectData._id projectData.projectId projectData.cover").lean();
+    if (!existingUsers.length) {
+      await deleteOldImageFromS3(req.file.key);
+      return res.status(404).json({ msg: "Project not found" });
     }
-    const currentProj = existingUserDoc.projectData.id(projectId);
-    if (!currentProj) {
-      return res.status(404).json({
-        msg: "Project not found"
-      });
+    const oldCovers = new Set();
+    for (const user of existingUsers) {
+      for (const project of user.projectData || []) {
+        const isSameProject = String(project._id) === projectId || String(project.projectId) === projectId;
+        if (isSameProject && project.cover) {
+          oldCovers.add(project.cover);
+        }
+      }
     }
-    const oldCover = currentProj.cover;
-    const updatedUser = await User.findOneAndUpdate(
-      { "projectData._id": projectId },
+    const updateResult = await User.updateMany(
+      projectFilter,
       {
         $set: {
-          "projectData.$.cover": newCoverFilename
+          "projectData.$[proj].cover":
+            newCoverFilename
         }
       },
       {
-        returnDocument: 'after'
+        arrayFilters: [
+          {
+            $or: [
+              { "proj._id": projectObjectId },
+              { "proj.projectId": projectObjectId }
+            ]
+          }
+        ]
       }
     );
-    if (!updatedUser) {
-      return res.status(404).json({
-        msg: "Project update failed"
-      });
+    if (updateResult.matchedCount === 0) {
+      return res.status(404).json({ msg: "Project update failed" });
     }
-    await User.updateMany(
-      {
-        "projectData._id": projectId
-      },
-      {
-        $set: {
-          "projectData.$.cover": newCoverFilename
+    for (const oldCover of oldCovers) {
+      const oldKey = getS3ImageKey(oldCover);
+      const newKey = getS3ImageKey(newCoverFilename);
+      if (!oldKey || oldKey === newKey) continue;
+      const stillUsed = await User.exists({
+        "projectData.cover": {
+          $in: [
+            oldCover,
+            oldKey,
+            path.basename(oldKey),
+            `https://${process.env.AWS_BUCKET_NAME}.s3.${process.env.AWS_REGION}.amazonaws.com/${oldKey}`,
+            `https://${process.env.AWS_BUCKET_NAME}.s3.amazonaws.com/${oldKey}`
+          ]
         }
-      }
-    );
-    if (
-      oldCover &&
-      oldCover !== newCoverFilename
-    ) {
-      try {
-        await deleteOldImageFromS3(oldCover);
-      } catch (s3Err) {
-        console.error("Failed to delete old cover:", s3Err);
+      });
+      if (!stillUsed) {
+        await deleteOldImageFromS3(
+          oldCover,
+          newCoverFilename
+        );
       }
     }
-    const updatedProject = updatedUser.projectData.id(projectId);
-    res.json({
-      success: true,
-      project: updatedProject,
-      imageUrl: newCoverFilename
-    });
+    const updatedUser = await User.findOne({
+      "projectData._id": projectObjectId
+    }) || await User.findOne(projectFilter);
+    const updatedProject = updatedUser?.projectData.find(
+      p =>
+        String(p._id) === projectId ||
+        String(p.projectId) === projectId
+    );
+    console.log("Project cover synchronized:", updateResult.modifiedCount, "users");
+    res.json({ success: true, project: updatedProject, imageUrl: newCoverFilename });
   } catch (err) {
     console.error("Project Cover Update Error:", err);
-    res.status(500).json({
-      msg: "Cover update failed"
-    });
+    res.status(500).json({ msg: "Cover update failed" });
   }
 });
 
@@ -2231,9 +2352,7 @@ app.post("/addProduct/:id", upload.single("image"), async (req, res) => {
       }
       existingProduct = user.products[i];
     }
-    if (req.file && existingProduct.image) {
-      await deleteOldImageFromS3(existingProduct.image);
-    }
+    const oldProductImage = existingProduct.image || "";
     // 🔥 FINAL PRODUCT (IMPORTANT FIX)
     const updatedProduct = {
       name: name || existingProduct.name || "",
@@ -2253,6 +2372,9 @@ app.post("/addProduct/:id", upload.single("image"), async (req, res) => {
       user.products.push(updatedProduct);
     }
     await user.save();
+    if (req.file && oldProductImage) {
+      await deleteOldImageFromS3(oldProductImage, updatedProduct.image);
+    }
     res.json(user);
   } catch (err) {
     console.log("PRODUCT ERROR:", err);
@@ -5444,13 +5566,19 @@ app.post("/uploadProductionImage", upload.single("image"), async (req, res) => {
     const prodObjectId = new mongoose.Types.ObjectId(prodId);
     const mainUserDoc = await User.findById(mainOwnerId) || creator;
     const targetProd = mainUserDoc.productionData.find(p => p._id.toString() === prodId);
-    if (targetProd && targetProd.images && targetProd.images[imgIndex]) {
-      await deleteOldImageFromS3(targetProd.images[imgIndex]);
+    if (!targetProd) {
+      await deleteOldImageFromS3(req.file.key);
+      return res.status(404).json({ msg: "Production not found" });
     }
+    if (!["0", "1"].includes(String(imgIndex))) {
+      await deleteOldImageFromS3(req.file.key);
+      return res.status(400).json({ msg: "Invalid image index" });
+    }
+    const oldImage = targetProd.images?.[imgIndex] || "";
     const imageUrl = req.file.location || req.file.key;
     const imageKey = `productionData.$[prod].images.${imgIndex}`;
     const likesKey = `productionData.$[prod].likedBy`;
-    await User.updateMany(
+    const updateResult = await User.updateMany(
       {
         $or: [
           { _id: mainOwnerId },
@@ -5465,6 +5593,11 @@ app.post("/uploadProductionImage", upload.single("image"), async (req, res) => {
         arrayFilters: [{ "prod._id": prodObjectId }]
       }
     );
+    if (updateResult.matchedCount === 0) {
+      await deleteOldImageFromS3(req.file.key);
+      return res.status(404).json({ msg: "Production update failed" });
+    }
+    await deleteOldImageFromS3(oldImage, imageUrl);
     const updatedUser = await User.findById(vendorId);
     res.json({ productionData: updatedUser.productionData });
   } catch (err) {
@@ -5593,34 +5726,55 @@ app.post("/uploadMaterialImage", upload.single("image"), async (req, res) => {
     if (!req.file) {
       return res.status(400).json({ msg: "No file uploaded" });
     }
+    if (!["0", "1"].includes(String(imgIndex)) || !mongoose.Types.ObjectId.isValid(matId) || !mongoose.Types.ObjectId.isValid(vendorId)) {
+      await deleteOldImageFromS3(req.file.key);
+      return res.status(400).json({ msg: "Invalid material details" });
+    }
     const creator = await User.findById(vendorId);
     if (!creator) {
+      await deleteOldImageFromS3(req.file.key);
       return res.status(404).json({ msg: "User not found buddy" });
     }
     const mainOwnerId = creator.usedBy || creator._id;
     const matObjectId = new mongoose.Types.ObjectId(matId);
     const mainUserDoc = await User.findById(mainOwnerId) || creator;
-    const targetMat = mainUserDoc.materialData.find(m => m._id.toString() === matId);
-    if (targetMat && targetMat.images && targetMat.images[imgIndex]) {
-      await deleteOldImageFromS3(targetMat.images[imgIndex]);
+    const targetMat = mainUserDoc.materialData.find(
+      m => m._id.toString() === matId
+    );
+    if (!targetMat) {
+      await deleteOldImageFromS3(req.file.key);
+      return res.status(404).json({ msg: "Material not found" });
     }
-    const imageUrl = req.file.key;
+    const oldImage = targetMat.images?.[imgIndex] || "";
+    const imageUrl = path.basename(req.file.key);
     const imageKey = `materialData.$[mat].images.${imgIndex}`;
-    await User.updateMany(
+    const updateResult = await User.updateMany(
       {
         $or: [
           { _id: mainOwnerId },
-          { usedBy: mainOwnerId, subRole: { $exists: true, $ne: "" } }
+          {
+            usedBy: mainOwnerId,
+            subRole: { $exists: true, $ne: "" }
+          }
         ],
         "materialData._id": matObjectId
       },
       {
-        $set: { [imageKey]: req.file.filename }
+        $set: {
+          [imageKey]: imageUrl
+        }
       },
       {
-        arrayFilters: [{ "mat._id": matObjectId }]
+        arrayFilters: [
+          { "mat._id": matObjectId }
+        ]
       }
     );
+    if (updateResult.matchedCount === 0) {
+      await deleteOldImageFromS3(req.file.key);
+      return res.status(404).json({ msg: "Material update failed" });
+    }
+    await deleteOldImageFromS3(oldImage, imageUrl);
     const updatedUser = await User.findById(vendorId);
     res.json({ materialData: updatedUser.materialData });
   } catch (err) {
@@ -6184,17 +6338,8 @@ app.put("/miniChatRemoveMember/:projectId", verifyToken, async (req, res) => {
 
 app.put("/updateProject/:projectId", async (req, res) => {
   try {
-    const { projectName, propertyDetails, propertyOwners, supportSources, cover } = req.body;
-    const projectId = req.params.projectId;
-    if (cover) {
-      const existingUserDoc = await User.findOne({ "projectData._id": projectId });
-      if (existingUserDoc) {
-        const oldProj = existingUserDoc.projectData.id(projectId);
-        if (oldProj && oldProj.cover && oldProj.cover !== cover) {
-          await deleteOldImageFromS3(oldProj.cover);
-        }
-      }
-    }
+    const { projectName, propertyDetails, propertyOwners, supportSources } = req.body;
+    const projectId = req.params.projectId;   
     const currentVendorDoc = await User.findOne({ "projectData._id": projectId });
     if (!currentVendorDoc) {
       return res.status(404).json({ msg: "Project not found" });
@@ -6207,7 +6352,6 @@ app.put("/updateProject/:projectId", async (req, res) => {
       { 
         $set: { 
           "projectData.$.projectName": projectName,
-          "projectData.$.cover": cover,
           "projectData.$.propertyDetails.about": propertyDetails?.about,
           "projectData.$.propertyDetails.location": propertyDetails?.location,
           "projectData.$.propertyOwners": propertyOwners,
@@ -6227,7 +6371,6 @@ app.put("/updateProject/:projectId", async (req, res) => {
           { 
             $set: { 
               "projectData.$.projectName": projectName,
-              "projectData.$.cover": updatedProject.cover,
               "projectData.$.propertyDetails": updatedProject.propertyDetails,
               "projectData.$.propertyOwners": propertyOwners,
               "projectData.$.supportSources": supportSources
@@ -6384,6 +6527,35 @@ app.put("/updateProject/:projectId", async (req, res) => {
     for (const supportId of newlyAddedSupportIds) {
       await syncNewCompanyEmployees(supportId, false);
     }
+    /* ================= SYNC PROJECT INFO TO ALL USERS ================= */
+    const projectObjectId = new mongoose.Types.ObjectId(projectId);
+    await User.updateMany(
+      {
+        $or: [
+          { "projectData._id": projectObjectId },
+          { "projectData.projectId": projectObjectId }
+        ]
+      },
+      {
+        $set: {
+          "projectData.$[proj].projectName": updatedProject.projectName,
+          "projectData.$[proj].propertyDetails": updatedProject.propertyDetails,
+          "projectData.$[proj].propertyOwners": updatedProject.propertyOwners,
+          "projectData.$[proj].supportSources": updatedProject.supportSources
+        }
+      },
+      {
+        arrayFilters: [
+          {
+            $or: [
+              { "proj._id": projectObjectId },
+              { "proj.projectId": projectObjectId }
+            ]
+          }
+        ]
+      }
+    );
+    console.log("Project info synchronized:", projectId);
     res.json(updatedProject);
   } catch (err) {
     console.error("Project Update Error:", err);
