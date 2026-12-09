@@ -4015,6 +4015,15 @@ app.put("/editGroupMessage/:messageId", async (req, res) => {
         message:"Permission denied"
       });
     }
+    const latestMessage = await GroupMessage
+      .findOne({ groupId: msg.groupId })
+      .sort({ createdAt: -1, _id: -1 });
+    if (!latestMessage ||
+        String(latestMessage._id) !== String(msg._id)) {
+        return res.status(403).json({
+            message: "You can edit only the latest message."
+        });
+    }
     msg.message=message;
     msg.isEdited=true;
     await msg.save();
@@ -4241,6 +4250,15 @@ app.put("/editProjectGroupMessage/:messageId", async (req, res) => {
     }
     if (String(msg.senderId) !== String(senderId)) {
       return res.status(403).json({ message: "Permission denied" });
+    }
+    const latestMessage = await ProjectGroupMessage
+      .findOne({ projectId: msg.projectId })
+      .sort({ createdAt: -1, _id: -1 });
+    if (!latestMessage ||
+        String(latestMessage._id) !== String(msg._id)) {
+        return res.status(403).json({
+            message: "You can edit only the latest message."
+        });
     }
     msg.message = message;
     msg.isEdited = true;
