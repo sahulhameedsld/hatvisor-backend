@@ -20,6 +20,10 @@ const {
     getLabourRecruitments,
     submitLabourReply
 } = require("./recruitmentReplyService");
+const {
+    getAssignmentOptions,
+    assignAvailableWorker
+} = require("./assignmentService");
 module.exports = function createAgentRoutes({
     User,
     Message,
@@ -363,6 +367,51 @@ module.exports = function createAgentRoutes({
             return res.json({ success: true });
         } catch (error) {
             return res.status(500).json({ success: false, message: "Unable to update notification" });
+        }
+    });
+
+    /* ================= AI ASSIGNMENT OPTIONS ================= */
+
+    router.get("/assignment/options", verifyToken, verifyAgentAccess, async (req, res) => {
+        res.setHeader("Cache-Control", "no-store");
+        try {
+            const result = await getAssignmentOptions({
+                User,
+                context: req.agentContext,
+                recruitmentId: req.query.recruitmentId,
+                labourId: req.query.labourId
+            });
+            return res.json(result);
+        } catch (error) {
+            console.error("AI assignment options error:", error.name);
+            return res.status(error.status || 500).json({
+                success: false,
+                message: error.status
+                    ? error.message
+                    : "Unable to retrieve assignment options"
+            });
+        }
+    });
+
+    /* ================= AI ASSIGNMENT CONFIRM ================= */
+
+    router.post("/assignment/confirm", verifyToken, verifyAgentAccess, async (req, res) => {
+        res.setHeader("Cache-Control", "no-store");
+        try {
+            const result = await assignAvailableWorker({
+                User,
+                context: req.agentContext,
+                body: req.body
+            });
+            return res.json(result);
+        } catch (error) {
+            console.error("AI assignment error:", error.name);
+            return res.status(error.status || 500).json({
+                success: false,
+                message: error.status
+                    ? error.message
+                    : "Unable to complete assignment"
+            });
         }
     });
     return router;
