@@ -1,0 +1,294 @@
+const express = require("express");
+const { 
+    getAgentContext
+} = require("./agentPermissions");
+const {
+    understandCommand
+} = require("./geminiService");
+const {
+    executeAgentAction
+} = require("./agentActions");
+const {
+    confirmRecruitment,
+    cancelRecruitment,
+    getRecruitmentStatus,
+    getRecruitmentHistory
+} = require("./recruitmentService");
+const {
+    getLabourRecruitments,
+    submitLabourReply
+} = require("./recruitmentReplyService");
+module.exports = function createAgentRoutes({
+    User,
+    Message,
+    verifyToken
+}) {
+    const router = express.Router();
+    const activeRequests = new Set();
+    const requestLimits = new Map();
+    const WINDOW_MS = 60000;
+    const MAX_REQUESTS = 10;
+    const cleanupTimer = setInterval(() => {
+        const now = Date.now();
+        for (const [key, value] of requestLimits) {
+            if (now >= value.resetAt) {
+                requestLimits.delete(key);
+            }
+        }
+    }, WINDOW_MS);
+    cleanupTimer.unref();
+    async function verifyAgentAccess(req, res, next) {
+        try {
+            req.agentContext = await getAgentContext(
+                User,
+                req.authUserId
+            );
+            next();
+        } catch (error) {
+            return res.status(error.status || 500).json({
+                success: false,
+                message: error.status
+                    ? error.message
+                    : "Unable to verify AI Agent access"
+            });
+        }
+    }
+    // AI AGENT ACCESS CHECK
+    router.get(
+        "/status",
+        verifyToken,
+        verifyAgentAccess,
+        (req, res) => {
+            res.setHeader("Cache-Control", "no-store");
+            return res.json({
+                success: true,
+                available: Boolean(
+                    process.env.GEMINI_API_KEY
+                ),
+                userName: req.agentContext.userName,
+                companyName: req.agentContext.companyName
+            });
+        }
+    );
+    // AI AGENT CHAT
+    router.post(
+        "/chat",
+        verifyToken,
+        verifyAgentAccess,
+        async (req, res) => {
+            const context = req.agentContext;
+            const userId = context.userId;
+            res.setHeader("Cache-Control", "no-store");
+            const question =
+                typeof req.body?.question === "string"
+                    ? req.body.question.trim()
+                    : typeof req.body?.message === "string"
+                        ? req.body.message.trim()
+                        : "";
+            if (!question || question.length > 3000) {
+                return res.status(400).json({
+                    success: false,
+                    message: "Enter a valid message"
+                });
+            }
+            if (activeRequests.has(userId)) {
+                return res.status(429).json({
+                    success: false,
+                    message: "Please wait for the current AI response"
+                });
+            }
+            const now = Date.now();
+            let limit = requestLimits.get(userId);
+            if (!limit || now >= limit.resetAt) {
+                limit = {
+                    count: 0,
+                    resetAt: now + WINDOW_MS
+                };
+                requestLimits.set(userId, limit);
+            }
+            if (limit.count >= MAX_REQUESTS) {
+                return res.status(429).json({
+                    success: false,
+                    message: "Too many requests. Please try again shortly."
+                });
+            }
+            limit.count += 1;
+            const history = Array.isArray(req.body?.history)
+                ? req.body.history
+                    .slice(-10)
+                    .filter(item =>
+                        item &&
+                        ["user", "assistant"].includes(item.role) &&
+                        typeof item.content === "string"
+                    )
+                    .map(item => ({
+                        role: item.role,
+                        content: item.content.slice(0, 2000)
+                    }))
+                : [];
+            activeRequests.add(userId);
+            try {
+                // UNDERSTAND USER COMMAND
+                const intent = await understandCommand(
+                    question,
+                    history
+                );
+                // VALIDATE AND ROUTE ACTION
+                const result = await executeAgentAction(
+                    intent,
+                    context,
+                    User,
+                    req.body?.location
+                );
+                return res.json({
+                    ...result,
+                    reply: result.answer
+                });
+            } catch (error) {
+                console.error("Hatvisor AI Agent error:", error.name);
+                return res.status(error.status || 500).json({
+                    success: false,
+                    message: error.status
+                        ? error.message
+                        : "AI Agent temporarily unavailable"
+                });
+            } finally {
+                activeRequests.delete(userId);
+            }
+        }
+    );
+
+    /* ================= RECRUITMENT CONFIRMATION ================= */
+
+    router.post("/recruitment/:id/confirm", verifyToken, verifyAgentAccess, async (req, res) => {
+        res.setHeader("Cache-Control", "no-store");
+        try {
+            if (req.body?.confirmed !== true) {
+                return res.status(400).json({ success: false, message: "Explicit confirmation required" });
+            }
+            const result = await confirmRecruitment({
+                User,
+                Message,
+                context: req.agentContext,
+                recruitmentId: req.params.id
+            });
+            return res.json(result);
+        } catch (error) {
+            console.error("Recruitment confirmation error:", error.name);
+            return res.status(error.status || 500).json({
+                success: false,
+                message: error.status
+                    ? error.message
+                    : "Unable to confirm recruitment"
+            });
+        }
+    });
+
+    /* ================= RECRUITMENT CANCELLATION ================= */
+    
+    router.post("/recruitment/:id/cancel", verifyToken, verifyAgentAccess, async (req, res) => {
+        res.setHeader("Cache-Control", "no-store");
+        try {
+            const result = await cancelRecruitment({
+                context: req.agentContext,
+                recruitmentId: req.params.id
+            });
+            return res.json(result);
+        } catch (error) {
+            return res.status(error.status || 500).json({
+                success: false,
+                message: error.status
+                    ? error.message
+                    : "Unable to cancel recruitment"
+            });
+        }
+    });
+
+    /* ================= RECRUITMENT HISTORY ================= */
+
+    router.get("/recruitments/history", verifyToken, verifyAgentAccess, async (req, res) => {
+        res.setHeader("Cache-Control", "no-store");
+        try {
+            const result = await getRecruitmentHistory({
+                context: req.agentContext
+            });
+            return res.json(result);
+        } catch (error) {
+            console.error("Recruitment history error:", error.name);
+            return res.status(error.status || 500).json({
+                success: false,
+                message: error.status
+                    ? error.message
+                    : "Unable to retrieve recruitment history"
+            });
+        }
+    });
+
+    /* ================= RECRUITMENT STATUS ================= */
+
+    router.get("/recruitment/:id", verifyToken, verifyAgentAccess, async (req, res) => {
+        res.setHeader("Cache-Control", "no-store");
+        try {
+            const result = await getRecruitmentStatus({
+                context: req.agentContext,
+                recruitmentId: req.params.id
+            });
+            return res.json(result);
+        } catch (error) {
+            return res.status(error.status || 500).json({
+                success: false,
+                message: error.status
+                    ? error.message
+                    : "Unable to retrieve recruitment"
+            });
+        }
+    });
+    /* ================= LABOUR RECRUITMENT REQUESTS ================= */
+
+    router.get("/labour/recruitments", verifyToken, async (req, res) => {
+        res.setHeader("Cache-Control", "no-store");
+        try {
+            const result =
+                await getLabourRecruitments({
+                    User,
+                    authUserId: req.authUserId,
+                    senderId: req.query.senderId
+                });
+            return res.json(result);
+        } catch (error) {
+            console.error("Labour recruitment fetch error:", error.name);
+            return res.status(error.status || 500).json({
+                success: false,
+                message: error.status
+                    ? error.message
+                    : "Unable to retrieve recruitment requests"
+            });
+        }
+    });
+
+    /* ================= LABOUR RECRUITMENT REPLY ================= */
+
+    router.post("/labour/recruitments/:id/reply", verifyToken, async (req, res) => {
+        res.setHeader("Cache-Control", "no-store");
+        try {
+            const result = await submitLabourReply({
+                User,
+                Message,
+                authUserId: req.authUserId,
+                recruitmentId: req.params.id,
+                messageId: req.body?.messageId,
+                reply: req.body?.reply
+            });
+            return res.json(result);
+        } catch (error) {
+            console.error("Labour recruitment reply error:", error.name);
+            return res.status(error.status || 500).json({
+                success: false,
+                message: error.status
+                    ? error.message
+                    : "Unable to save recruitment reply"
+            });
+        }
+    });
+    return router;
+};

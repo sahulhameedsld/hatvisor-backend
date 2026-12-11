@@ -44,6 +44,8 @@ const cron = require("node-cron");
 const crypto = require("crypto");
 const PDFDocument = require("pdfkit");
 
+const createAgentRoutes = require("./aiAgent/agentRoutes");
+
 const s3 = new S3Client({
   region: process.env.AWS_REGION,
   credentials: {
@@ -11180,6 +11182,14 @@ app.post("/api/help-support/chat", verifyToken, async (req, res) => {
     return res.status(500).json({ message: "AI support temporarily unavailable" });
   }
 });
+
+/* ================= HATVISOR AI AGENT ================= */
+
+app.use("/api/ai-agent", createAgentRoutes({
+  User,
+  Message,
+  verifyToken
+}));
 
 /* ================= SERVER ================= */
 
