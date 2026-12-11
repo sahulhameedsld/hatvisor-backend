@@ -283,10 +283,13 @@ async function getRecruitmentStatus({ User, context, recruitmentId }) {
     }
     
     const { sent, available, notAvailable, awaitingReply } = data.summary;
+    const totalReplied = available + notAvailable;
+    data.summary.totalReplied = totalReplied;
     let answer = "Here is your recruitment status.";
     if (recruitment.status === "active") {
         answer =
             `${sent} workers contacted. ` +
+            `${totalReplied} workers replied. ` +
             `${available} available, ` +
             `${notAvailable} not available, ` +
             `${awaitingReply} awaiting reply.`;

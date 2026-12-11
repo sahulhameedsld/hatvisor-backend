@@ -1,4 +1,6 @@
 const express = require("express");
+const mongoose = require("mongoose");
+const Notification = require("../models/Notification");
 const { 
     getAgentContext
 } = require("./agentPermissions");
@@ -230,6 +232,7 @@ module.exports = function createAgentRoutes({
         res.setHeader("Cache-Control", "no-store");
         try {
             const result = await getRecruitmentStatus({
+                User,
                 context: req.agentContext,
                 recruitmentId: req.params.id
             });
@@ -288,6 +291,78 @@ module.exports = function createAgentRoutes({
                     ? error.message
                     : "Unable to save recruitment reply"
             });
+        }
+    });
+
+    /* ================= AI NOTIFICATION TYPES ================= */
+
+    const aiNotificationTypes = [
+        "ai_labour_available",
+        "ai_labour_unavailable"
+    ];
+
+    /* ================= GET AI NOTIFICATIONS ================= */
+
+    router.get("/notifications", verifyToken, verifyAgentAccess, async (req, res) => {
+        res.setHeader("Cache-Control", "no-store");
+        try {
+            const userId = req.agentContext.userId;
+            const items = await Notification.find({
+                "recipients.userId": userId,
+                type: { $in: aiNotificationTypes }
+            })
+                .sort({ createdAt: -1 })
+                .limit(30)
+                .lean();
+            const notifications = items.map(item => {
+                const recipient = item.recipients.find(
+                    r => String(r.userId) === String(userId)
+                );
+                return {
+                    _id: String(item._id),
+                    senderId: item.senderId,
+                    senderName: item.senderName,
+                    senderPic: item.senderPic,
+                    type: item.type,
+                    title: item.title,
+                    message: item.message,
+                    recruitmentId: item.recruitmentId,
+                    createdAt: item.createdAt,
+                    isRead: recipient?.isRead === true
+                };
+            });
+            return res.json({ success: true, notifications });
+        } catch (error) {
+            console.error("AI notification fetch error:", error.name);
+            return res.status(500).json({ success: false, message: "Unable to retrieve notifications" });
+        }
+    });
+
+    /* ================= MARK AI NOTIFICATION READ ================= */
+
+    router.post("/notifications/:id/read", verifyToken, verifyAgentAccess, async (req, res) => {
+        try {
+            if (!mongoose.isValidObjectId(req.params.id)) {
+                return res.status(400).json({ success: false, message: "Invalid notification" });
+            }
+            const result = await Notification.updateOne(
+                {
+                    _id: req.params.id,
+                    type: { $in: aiNotificationTypes },
+                    "recipients.userId": req.agentContext.userId
+                },
+                {
+                    $set: {
+                        "recipients.$.isRead": true
+                    }
+                }
+            );
+            if (!result.matchedCount) {
+                return res.status(404).json({ success: false, message: "Notification not found" });
+            }
+            return res.json({ success: true });
+        } catch (error) {
+            return res.status(500).json({ success: false, message: "Unable to update notification" });
         }
     });
     return router;
