@@ -89,7 +89,7 @@ async function createRecruitmentDraft({
     if (!context?.companyId || !context?.userId) {
         throw recruitmentError("Recruitment permission required", 403);
     }
-    const cleanJobRole = typeof jobRole === "string"
+    let cleanJobRole = typeof jobRole === "string"
         ? jobRole.trim().slice(0, 80)
         : "";
     if (!cleanJobRole) {
@@ -118,6 +118,12 @@ async function createRecruitmentDraft({
         return searchResult;
     }
 
+    cleanJobRole = searchResult.data.jobRole;
+    const searchAllRoles = cleanJobRole === "ALL";
+    const roleLabel = searchAllRoles
+        ? "available"
+        : cleanJobRole;
+
     /* ================= SELECT ELIGIBLE WORKERS ================= */
 
     const uniqueLabours = new Map();
@@ -130,7 +136,9 @@ async function createRecruitmentDraft({
             uniqueLabours.set(labourId, {
                 labourId,
                 name: labour.name || "Worker",
-                jobRole: labour.jobRole || cleanJobRole,
+                jobRole: labour.jobRole || (
+                    searchAllRoles ? "Unspecified" : cleanJobRole
+                ),
                 distance: Number.isFinite(labour.distance)
                     ? labour.distance
                     : null,
@@ -172,7 +180,7 @@ async function createRecruitmentDraft({
         success: true,
         answer:
             `Found ${searchResult.data.count} matching ` +
-            `${cleanJobRole} workers within ` +
+            `${roleLabel} workers within ` +
             `${searchResult.data.radius} km. ` +
             `Shall I send an availability enquiry to ` +
             `${selectedLabours.length} workers on behalf of ` +
@@ -383,7 +391,9 @@ async function confirmRecruitment({User, Message, context, recruitmentId}) {
                 "supplyData.dispatchStatus": {
                     $ne: "shipped"
                 },
-                jobRole: worker.jobRole
+                ...(recruitment.jobRole !== "ALL" && {
+                    jobRole: worker.jobRole
+                })
             })
             .select("_id name")
             .lean();
@@ -445,10 +455,16 @@ async function confirmRecruitment({User, Message, context, recruitmentId}) {
                 continue;
             }
             const messageId = new mongoose.Types.ObjectId();
+            const workerRole =
+                worker.jobRole &&
+                worker.jobRole !== "Unspecified" &&
+                worker.jobRole !== "ALL"
+                    ? `${worker.jobRole} workers`
+                    : "available workers";
             const messageText =
                 `Hello ${labour.name || "Worker"}, ` +
                 `${recruitment.companyName} is looking ` +
-                `for ${recruitment.jobRole} workers. ` +
+                `for ${workerRole}. ` +
                 `Are you available for work?\n\n` +
                 `Please select Yes, Available or ` +
                 `Not Available below.\n\n` +
@@ -661,15 +677,43 @@ async function checkLabourReplies({context, User, recruitmentId, jobRole}) {
             createdBy: context.userId,
             confirmedAt: { $ne: null }
         };
-        if (typeof jobRole === "string" && jobRole.trim()) {
-            const escapedRole = jobRole
-                .trim()
-                .slice(0, 80)
+        const requestedRole = typeof jobRole === "string"
+            ? jobRole.trim().slice(0, 80)
+            : "";
+        const normalizedRole = requestedRole
+            .toLowerCase()
+            .replace(/[\s_-]+/g, "");
+        const searchAllRoles = [
+            "all",
+            "any",
+            "anyjobrole",
+            "alljobroles",
+            "anyrole",
+            "allroles",
+            "anylabour",
+            "anyworker",
+            "allworkers",
+            "anyone"
+        ].includes(normalizedRole);
+        if (requestedRole && !searchAllRoles) {
+            const escapedRole = requestedRole
                 .replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-            filter.jobRole = new RegExp(
+            const roleRegex = new RegExp(
                 `^${escapedRole}$`,
                 "i"
             );
+            filter.$or = [
+                { jobRole: roleRegex },
+                {
+                    jobRole: "ALL",
+                    labours: {
+                        $elemMatch: {
+                            jobRole: roleRegex,
+                            messageStatus: "sent"
+                        }
+                    }
+                }
+            ];
         }
         const recruitment = await AIRecruitment
             .findOne(filter)

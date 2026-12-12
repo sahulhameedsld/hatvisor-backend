@@ -53,6 +53,28 @@ async function searchNearbyLabours({
             data: null
         };
     }
+    const requestedRole = typeof jobRole === "string"
+        ? jobRole.trim()
+        : "";
+    const normalizedRole = requestedRole
+        .toLowerCase()
+        .replace(/[\s_-]+/g, "");
+    const searchAllRoles = [
+        "all",
+        "any",
+        "anyjobrole",
+        "alljobroles",
+        "anyrole",
+        "allroles",
+        "anylabour",
+        "anyworker",
+        "allworkers",
+        "anyone"
+    ].includes(normalizedRole);
+    const roleLabel = searchAllRoles
+        ? "available"
+        : requestedRole;
+
     // PUBLIC POOL ELIGIBILITY
     const filter = {
         _id: { $ne: context.userId },
@@ -65,10 +87,12 @@ async function searchNearbyLabours({
         assignType: {
             $in: ["", null, "removed"]
         },
-        jobRole: {
-            $regex: escapeRegex(jobRole),
-            $options: "i"
-        }
+        ...(!searchAllRoles && {
+            jobRole: {
+                $regex: escapeRegex(requestedRole),
+                $options: "i"
+            }
+        })        
     };
     // Fetch only fields required by labour cards
     const allLabours = await User.find(filter)
@@ -124,7 +148,7 @@ async function searchNearbyLabours({
     if (matchedLabours.length === 0) {
         return {
             success: true,
-            answer: `No matching ${jobRole} workers found within 100 km.`,
+            answer: `No matching ${roleLabel} workers found within 100 km.`,
             action: "SEARCH_LABOUR",
             status: "no_results",
             data: {
@@ -147,12 +171,12 @@ async function searchNearbyLabours({
     return {
         success: true,
         answer:
-            `Found ${matchedLabours.length} matching ${jobRole} workers within ${selectedRadius} km. ` +
+            `Found ${matchedLabours.length} matching ${roleLabel} workers within ${selectedRadius} km. ` +
             `Showing ${labours.length} workers. Their availability must be confirmed before assignment.`,
         action: "SEARCH_LABOUR",
         status: "completed",
         data: {
-            jobRole,
+            jobRole: searchAllRoles ? "ALL" : requestedRole,
             radius: selectedRadius,
             count: matchedLabours.length,
             labours,
