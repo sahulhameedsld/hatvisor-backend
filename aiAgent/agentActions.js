@@ -5,6 +5,9 @@ const {
     createRecruitmentDraft,
     checkLabourReplies
 } = require("./recruitmentService");
+const {
+    searchNearbyCompanies
+} = require("./companyService");
 const ACTIONS = Object.freeze({
     CHAT: "CHAT",
     SEARCH_LABOUR: "SEARCH_LABOUR",
@@ -81,8 +84,44 @@ async function executeAgentAction(intent, context, User, location) {
                 jobRole: intent.params?.jobRole
             });
         }
+        case ACTIONS.SEARCH_COMPANY: {
+            const keyword = typeof intent.params?.keyword === "string"
+                ? intent.params.keyword.trim().slice(0, 120)
+                : "";
+            const city = typeof intent.params?.city === "string"
+                ? intent.params.city.trim().slice(0, 100)
+                : "";
+            if (!keyword) {
+                return {
+                    success: true,
+                    answer: "Which category, product or type of company are you looking for?",
+                    action: ACTIONS.CHAT,
+                    status: "needs_input",
+                    data: null
+                };
+            }
+            if (city) {
+                return {
+                    success: true,
+                    action: ACTIONS.SEARCH_COMPANY,
+                    status: "select_location",
+                    answer: `Please select ${city} on the map ` + `to search for ${keyword} companies.`,
+                    data: {
+                        keyword,
+                        requestedCity: city,
+                        companies: []
+                    }
+                };
+            }
+            return await searchNearbyCompanies({
+                User,
+                context,
+                keyword,
+                location
+            });
+        }
+
         case ACTIONS.ASSIGN_LABOUR:
-        case ACTIONS.SEARCH_COMPANY:
         case ACTIONS.CONTACT_COMPANY:
         case ACTIONS.CREATE_PROJECT:
         case ACTIONS.COMPANY_DETAIL:

@@ -24,6 +24,23 @@ const {
     getAssignmentOptions,
     assignAvailableWorker
 } = require("./assignmentService");
+const {
+    searchNearbyCompanies,
+    getCompanyDetails,
+    getCompanyEmployees
+} = require("./companyService");
+const {
+    createCompanyEnquiry,
+    confirmCompanyEnquiry,
+    sendNextCompanyMessage,
+    getCompanyEnquiryStatus,
+    getCompanyEnquiryHistory,
+    cancelCompanyEnquiry
+} = require("./companyEnquiryService");
+const {
+    getSupportProjects,
+    addCompanySupportSource
+} = require("./companySupportService");
 module.exports = function createAgentRoutes({
     User,
     Message,
@@ -140,16 +157,17 @@ module.exports = function createAgentRoutes({
                     history
                 );
                 // VALIDATE AND ROUTE ACTION
+                const actionLocation = intent.action === "SEARCH_COMPANY"
+                    ? req.body?.companyLocation || req.body?.location
+                    : req.body?.location;
                 const result = await executeAgentAction(
                     intent,
                     context,
                     User,
-                    req.body?.location
+                    actionLocation
                 );
-                return res.json({
-                    ...result,
-                    reply: result.answer
-                });
+
+                return res.json({ ...result, reply: result.answer });
             } catch (error) {
                 console.error("Hatvisor AI Agent error:", error.name);
                 return res.status(error.status || 500).json({
@@ -414,5 +432,168 @@ module.exports = function createAgentRoutes({
             });
         }
     });
+
+    /* ================= AI COMPANY SEARCH ================= */
+
+    router.post("/companies/search", verifyToken, verifyAgentAccess, async (req, res) => {
+        res.setHeader("Cache-Control", "no-store");
+        try {
+            const result = await searchNearbyCompanies({
+                User,
+                context: req.agentContext,
+                keyword: req.body?.keyword,
+                location: req.body?.location
+            });
+            return res.json(result);
+        } catch (error) {
+            console.error("AI company search failed:", error.name);
+            return res.status(error.status || 500).json({
+                success: false,
+                message: error.status
+                    ? error.message
+                    : "Unable to search companies"
+            });
+        }
+    });
+
+    /* ================= AI COMPANY CATALOGUE ================= */
+
+    router.get("/companies/:id/details", verifyToken, verifyAgentAccess, async (req, res) => {
+        res.setHeader("Cache-Control", "no-store");
+        try {
+            const company = await getCompanyDetails({
+                User,
+                companyId: req.params.id
+            });
+            return res.json({ success: true, company });
+        } catch (error) {
+            return res.status(error.status || 500).json({
+                success: false,
+                message: error.status
+                    ? error.message
+                    : "Unable to retrieve company details"
+            });
+        }
+    });
+
+    /* ================= AI COMPANY EMPLOYEES ================= */
+
+    router.get("/companies/:id/employees", verifyToken, verifyAgentAccess, async (req, res) => {
+        res.setHeader("Cache-Control", "no-store");
+        try {
+            const employees = await getCompanyEmployees({
+                User,
+                companyId: req.params.id
+            });
+            return res.json({
+                success: true,
+                count: employees.length,
+                employees
+            });
+        } catch (error) {
+            return res.status(error.status || 500).json({
+                success: false,
+                message: error.status
+                    ? error.message
+                    : "Unable to retrieve company employees"
+            });
+        }
+    });
+
+    /* ================= COMPANY ENQUIRY ROUTE HELPER ================= */
+
+    const companyRoute = handler => async (req, res) => {
+        res.setHeader("Cache-Control", "no-store");
+        try {
+            const result = await handler(req);
+            return res.json(result);
+        } catch (error) {
+            console.error("AI company operation failed:", error.name);
+            return res.status(error.status || 500).json({
+                success: false,
+                message: error.status
+                    ? error.message
+                    : "Unable to complete company operation"
+            });
+        }
+    };
+
+    /* ================= CREATE DRAFT ================= */
+
+    router.post("/company-enquiries/draft", verifyToken, verifyAgentAccess, companyRoute(req =>
+        createCompanyEnquiry({
+            User,
+            context: req.agentContext,
+            body: req.body
+        })
+    ));
+
+    /* ================= ENQUIRY HISTORY ================= */
+
+    router.get("/company-enquiries/history", verifyToken, verifyAgentAccess, companyRoute(req =>
+        getCompanyEnquiryHistory({
+            context: req.agentContext
+        })
+    ));
+
+    /* ================= CONFIRM ================= */
+
+    router.post("/company-enquiries/:id/confirm", verifyToken, verifyAgentAccess, companyRoute(req =>
+        confirmCompanyEnquiry({
+            context: req.agentContext,
+            enquiryId: req.params.id,
+            body: req.body
+        })
+    ));
+
+    /* ================= SEND NEXT ================= */
+
+    router.post("/company-enquiries/:id/send-next", verifyToken, verifyAgentAccess, companyRoute(req =>
+        sendNextCompanyMessage({
+            User,
+            Message,
+            context: req.agentContext,
+            enquiryId: req.params.id
+        })
+    ));
+
+    /* ================= STATUS AND REPLIES ================= */
+
+    router.get("/company-enquiries/:id", verifyToken, verifyAgentAccess, companyRoute(req =>
+        getCompanyEnquiryStatus({
+            User,
+            Message,
+            context: req.agentContext,
+            enquiryId: req.params.id
+        })
+    ));
+
+    /* ================= CANCEL ================= */
+
+    router.post("/company-enquiries/:id/cancel", verifyToken, verifyAgentAccess, companyRoute(req =>
+        cancelCompanyEnquiry({
+            context: req.agentContext,
+            enquiryId: req.params.id
+        })
+    ));
+
+    /* ================= GET PROJECTS ================= */
+
+    router.get("/company-support/projects", verifyToken, verifyAgentAccess, companyRoute(req =>
+        getSupportProjects({
+            User,
+            context: req.agentContext
+        })
+    ));
+
+    /* ================= ADD SUPPORT SOURCE ================= */
+
+    router.post("/company-support/confirm", verifyToken, verifyAgentAccess, companyRoute(req =>
+        addCompanySupportSource({
+            User,
+            context: req.agentContext,
+            body: req.body
+        })
+    ));
     return router;
 };
