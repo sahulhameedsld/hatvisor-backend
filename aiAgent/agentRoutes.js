@@ -1,6 +1,7 @@
 const express = require("express");
 const mongoose = require("mongoose");
 const Notification = require("../models/Notification");
+const AIConversation = require("./conversationModel");
 const { 
     getAgentContext
 } = require("./agentPermissions");
@@ -41,6 +42,9 @@ const {
     getSupportProjects,
     addCompanySupportSource
 } = require("./companySupportService");
+const {
+    syncCompanyReplyNotifications
+} = require("./companyReplyNotificationService");
 module.exports = function createAgentRoutes({
     User,
     Message,
@@ -329,6 +333,17 @@ module.exports = function createAgentRoutes({
         res.setHeader("Cache-Control", "no-store");
         try {
             const userId = req.agentContext.userId;
+            /* ================= SYNC COMPANY REPLIES ================= */
+            try {
+                await syncCompanyReplyNotifications({
+                    User,
+                    Message,
+                    context: req.agentContext
+                });
+            } catch (syncError) {
+                console.error("AI company reply sync error:", syncError.name);
+            }
+            /* ================= EXISTING NOTIFICATIONS ================= */
             const items = await Notification.find({
                 "recipients.userId": userId,
                 type: { $in: aiNotificationTypes }
@@ -595,5 +610,224 @@ module.exports = function createAgentRoutes({
             body: req.body
         })
     ));
+    
+    /* ================= AI CONVERSATION HISTORY ================= */
+
+    router.put("/conversations/:id", verifyToken, verifyAgentAccess, async (req, res) => {
+        try {
+            const conversationId = req.params.id;
+            if (!/^[a-zA-Z0-9-]{10,80}$/.test(conversationId)) {
+                return res.status(400).json({
+                    success: false,
+                    message: "Invalid conversation ID"
+                });
+            }
+            if (!Array.isArray(req.body.messages)) {
+                return res.status(400).json({
+                    success: false,
+                    message: "Invalid messages"
+                });
+            }
+            const messages = req.body.messages
+                .filter(item =>
+                    item &&
+                    ["user", "assistant"].includes(item.role) &&
+                    typeof item.content === "string"
+                )
+                .slice(-200)
+                .map(item => ({
+                    role: item.role,
+                    content: item.content.slice(0, 12000),
+                    action: item.action || "",
+                    status: item.status || "",
+                    data: item.data || null,
+                    isError: item.isError === true
+                }));
+            const firstQuestion = messages.find(
+                item => item.role === "user"
+            );
+            if (!firstQuestion) {
+                return res.json({
+                    success: true,
+                    saved: false
+                });
+            }
+            if (
+                Buffer.byteLength(
+                    JSON.stringify(messages),
+                    "utf8"
+                ) > 2 * 1024 * 1024
+            ) {
+                return res.status(413).json({
+                    success: false,
+                    message: "Conversation is too large"
+                });
+            }
+            const context = req.agentContext;
+            await AIConversation.updateOne(
+                {
+                    companyId: context.companyId,
+                    createdBy: context.userId,
+                    conversationId
+                },
+                {
+                    $set: {
+                        title: firstQuestion.content.slice(0, 100),
+                        messages
+                    }
+                },
+                {
+                    upsert: true,
+                    runValidators: true
+                }
+            );
+            return res.json({
+                success: true,
+                saved: true,
+                conversationId
+            });
+        } catch (error) {
+            console.error("AI conversation save error:", error.name);
+            return res.status(500).json({
+                success: false,
+                message: "Unable to save conversation"
+            });
+        }
+    });
+
+    /* ================= LIST CONVERSATIONS ================= */
+
+    router.get("/conversations", verifyToken, verifyAgentAccess, async (req, res) => {
+        res.setHeader("Cache-Control", "no-store");
+        try {
+            const context = req.agentContext;
+            const conversations =
+                await AIConversation.find({
+                    companyId: context.companyId,
+                    createdBy: context.userId
+                })
+                .select("conversationId title createdAt updatedAt")
+                .sort({ updatedAt: -1 })
+                .limit(100)
+                .lean();
+            return res.json({
+                success: true,
+                conversations
+            });
+        } catch (error) {
+            return res.status(500).json({
+                success: false,
+                message: "Unable to load conversations"
+            });
+        }
+    });
+
+    /* ================= OPEN CONVERSATION ================= */
+
+    router.get("/conversations/:id", verifyToken, verifyAgentAccess, async (req, res) => {
+        res.setHeader("Cache-Control", "no-store");
+        try {
+            const context = req.agentContext;
+            const conversation =
+                await AIConversation.findOne({
+                    companyId: context.companyId,
+                    createdBy: context.userId,
+                    conversationId: req.params.id
+                }).lean();
+            if (!conversation) {
+                return res.status(404).json({
+                    success: false,
+                    message: "Conversation not found"
+                });
+            }
+            return res.json({
+                success: true,
+                conversation
+            });
+        } catch (error) {
+            return res.status(500).json({
+                success: false,
+                message: "Unable to open conversation"
+            });
+        }
+    });
+
+    /* ================= DELETE CONVERSATION ================= */
+
+    router.delete("/conversations/:id", verifyToken, verifyAgentAccess, async (req, res) => {
+        try {
+            const context = req.agentContext;
+            const result = await AIConversation.deleteOne({
+                companyId: context.companyId,
+                createdBy: context.userId,
+                conversationId: req.params.id
+            });
+            return res.json({
+                success: true,
+                deleted: result.deletedCount === 1
+            });
+        } catch (error) {
+            return res.status(500).json({
+                success: false,
+                message: "Unable to delete conversation"
+            });
+        }
+    });
+    
+    /* ================= COMMON RESPONSE MANAGEMENT ================= */
+
+    router.get("/responses", verifyToken, verifyAgentAccess, async (req, res) => {
+        res.setHeader("Cache-Control", "no-store");
+        try {
+            const context = req.agentContext;
+            const [
+                labourResult,
+                companyResult
+            ] = await Promise.all([
+                getRecruitmentHistory({ context }),
+                getCompanyEnquiryHistory({ context })
+            ]);
+            const labourResponses = (
+                labourResult.recruitments || []
+            ).map(item => ({
+                id: item.recruitmentId,
+                type: "labour",
+                title: `${item.jobRole} Recruitment`,
+                status: item.status,
+                createdAt: item.createdAt,
+                sent: item.summary?.sent || 0,
+                replied:
+                    (item.summary?.available || 0) +
+                    (item.summary?.notAvailable || 0)
+            }));
+            const companyResponses = (
+                companyResult.enquiries || []
+            ).map(item => ({
+                id: item.enquiryId,
+                type: "company",
+                title: item.requirement,
+                status: item.status,
+                createdAt: item.createdAt,
+                sent: item.sent || 0
+            }));
+            const responses = [
+                ...labourResponses,
+                ...companyResponses
+            ].sort((a, b) =>
+                new Date(b.createdAt) -
+                new Date(a.createdAt)
+            );
+            return res.json({
+                success: true,
+                responses
+            });
+        } catch (error) {
+            console.error("Response management error:", error.name);
+            return res.status(500).json({
+                success: false,
+                message: "Unable to load responses"
+            });
+        }
+    });
     return router;
 };
