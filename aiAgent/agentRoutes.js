@@ -45,6 +45,8 @@ const {
 const {
     syncCompanyReplyNotifications
 } = require("./companyReplyNotificationService");
+const createProjectRoutes =
+    require("./projectRoutes");
 module.exports = function createAgentRoutes({
     User,
     Message,
@@ -324,7 +326,9 @@ module.exports = function createAgentRoutes({
 
     const aiNotificationTypes = [
         "ai_labour_available",
-        "ai_labour_unavailable"
+        "ai_labour_unavailable",
+        "ai_company_reply",
+        "ai_project_created"
     ];
 
     /* ================= GET AI NOTIFICATIONS ================= */
@@ -364,6 +368,10 @@ module.exports = function createAgentRoutes({
                     title: item.title,
                     message: item.message,
                     recruitmentId: item.recruitmentId,
+                    enquiryId: item.enquiryId,
+                    replyMessageId: item.replyMessageId,
+                    projectId: item.projectId || "",
+                    viewName: item.viewName || "",
                     createdAt: item.createdAt,
                     isRead: recipient?.isRead === true
                 };
@@ -829,5 +837,15 @@ module.exports = function createAgentRoutes({
             });
         }
     });
+
+    /* ================= AI PROJECT ROUTES ================= */
+
+    router.use("/projects",
+        createProjectRoutes({
+            User,
+            verifyToken,
+            verifyAgentAccess
+        })
+    );
     return router;
 };

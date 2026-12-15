@@ -28,7 +28,18 @@ const NotificationSchema = new mongoose.Schema({
   senderPic: { type: String, default: "" },
   type: { 
     type: String, 
-    enum: ["project_assigned", "material_shipped", "feed_like", "task_media_upload", "task_comment", "task_like", "ai_labour_available", "ai_labour_unavailable", "ai_company_reply"], 
+    enum: [
+      "project_assigned", 
+      "material_shipped", 
+      "feed_like", 
+      "task_media_upload", 
+      "task_comment", 
+      "task_like", 
+      "ai_labour_available", 
+      "ai_labour_unavailable", 
+      "ai_company_reply",
+      "ai_project_created"
+    ], 
     required: true 
   },
   title: { type: String, required: true },

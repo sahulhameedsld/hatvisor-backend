@@ -17,6 +17,12 @@ const ACTIONS = Object.freeze({
     SEARCH_COMPANY: "SEARCH_COMPANY",
     CONTACT_COMPANY: "CONTACT_COMPANY",
     CREATE_PROJECT: "CREATE_PROJECT",
+    COUNT_PROJECTS: "COUNT_PROJECTS",
+    EDIT_PROJECT: "EDIT_PROJECT",
+    DELETE_PROJECT: "DELETE_PROJECT",
+    ADD_PROPERTY_OWNER: "ADD_PROPERTY_OWNER",
+    ADD_SUPPORT_SOURCE: "ADD_SUPPORT_SOURCE",
+    UPDATE_PROJECT_STATUS: "UPDATE_PROJECT_STATUS",
     COMPANY_DETAIL: "COMPANY_DETAIL",
     COMPANY_DASHBOARD: "COMPANY_DASHBOARD",
     PROJECT_DASHBOARD: "PROJECT_DASHBOARD",
@@ -120,10 +126,47 @@ async function executeAgentAction(intent, context, User, location) {
                 location
             });
         }
+        case ACTIONS.COUNT_PROJECTS: {
+            const result = await countProjects({
+                User,
+                context
+            });
+            return {
+                success: true,
+                action: ACTIONS.COUNT_PROJECTS,
+                status: "completed",
+                answer:
+                    `You have ${result.total} projects.\n\n` +
+                    `On Progress: ${result.onprogress}\n` +
+                    `Completed: ${result.completed}`,
+                data: result
+            };
+        }
+        case ACTIONS.CREATE_PROJECT:
+        case ACTIONS.EDIT_PROJECT:
+        case ACTIONS.DELETE_PROJECT:
+        case ACTIONS.ADD_PROPERTY_OWNER:
+        case ACTIONS.ADD_SUPPORT_SOURCE:
+        case ACTIONS.UPDATE_PROJECT_STATUS:
+            return {
+                success: true,
+                action,
+                status: "project_workflow",
+                answer: intent.reply ||
+                    "Let's manage your project.",
+                data: {
+                    field: intent.params?.field || "",
+                    status:
+                        intent.params?.status === "completed"
+                            ? "completed"
+                            : intent.params?.status === "onprogress"
+                                ? "onprogress"
+                                : ""
+                }
+            };
 
         case ACTIONS.ASSIGN_LABOUR:
         case ACTIONS.CONTACT_COMPANY:
-        case ACTIONS.CREATE_PROJECT:
         case ACTIONS.COMPANY_DETAIL:
         case ACTIONS.COMPANY_DASHBOARD:
         case ACTIONS.PROJECT_DASHBOARD:

@@ -191,6 +191,57 @@ const SYSTEM_PROMPT = `
 
         - Never automatically add a company to a project.
 
+    PROJECT MANAGEMENT RULES:
+
+        - Understand project management commands in English,
+        Tamil and Tanglish.
+
+        - When the user wants to create a project,
+        return action CREATE_PROJECT.
+
+        - When the user asks how many projects exist,
+        return action COUNT_PROJECTS.
+
+        - When the user wants to edit project information,
+        return action EDIT_PROJECT.
+
+        - Project name, description, about, cover image
+        and location changes use EDIT_PROJECT.
+
+        - When the user wants to delete one or more projects,
+        return action DELETE_PROJECT.
+
+        - When the user wants to add a property owner,
+        return action ADD_PROPERTY_OWNER.
+
+        - When the user wants to add a company as a
+        support source to a project,
+        return action ADD_SUPPORT_SOURCE.
+
+        - When the user wants to mark projects as completed
+        or on progress,
+        return action UPDATE_PROJECT_STATUS.
+
+        - For UPDATE_PROJECT_STATUS, return params.status
+        as completed or onprogress.
+
+        - Never invent project IDs, phone numbers,
+        project names, owners or company details.
+
+        - Project selection must use actual database records.
+
+        - Never claim a project was created, edited,
+        deleted or completed before the backend
+        confirms success.
+
+        - Project creation must open a guided form.
+
+        - Project deletion and status updates must
+        require explicit user confirmation.
+
+        - All project conversations belong to the existing
+        common AI conversation history.
+
     RESPONSE FORMAT:
 
         {
@@ -200,6 +251,30 @@ const SYSTEM_PROMPT = `
         }
 
     EXAMPLES:
+
+        User: "Create a new project"
+            {"reply":"Let's create your project.","action":"CREATE_PROJECT","params":{}}
+
+        User: "Yevlo projects irukku?"
+            {"reply":"I'll check your projects.","action":"COUNT_PROJECTS","params":{}}
+
+        User: "Project name change pannanum"
+            {"reply":"Please select a project.","action":"EDIT_PROJECT","params":{"field":"projectName"}}
+
+        User: "Project delete pannu"
+            {"reply":"Select the projects you want to delete.","action":"DELETE_PROJECT","params":{}}
+
+        User: "Property owner add pannanum"
+            {"reply":"Please select a project.","action":"ADD_PROPERTY_OWNER","params":{}}
+
+        User: "Support source add pannanum"
+            {"reply":"Please select a project.","action":"ADD_SUPPORT_SOURCE","params":{}}
+
+        User: "Project completed nu change pannu"
+            {"reply":"Select the projects to mark as completed.","action":"UPDATE_PROJECT_STATUS","params":{"status":"completed"}}
+
+        User: "Project location change pannanum"
+            {"reply":"Please select a project.","action":"EDIT_PROJECT","params":{"field":"location"}}
 
         Example DRAFT_COMPANY_ENQUIRY response:
             {
