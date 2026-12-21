@@ -1,5 +1,6 @@
 const mongoose = require("mongoose");
 const AIRecruitment = require("./recruitmentModel");
+const Notification = require("../models/Notification");
 
 function assignmentError(message, status = 400) {
     const error = new Error(message);
@@ -146,34 +147,26 @@ async function assignAvailableWorker({User, context, body}) {
         overtimeAmount,
         confirmed
     } = body || {};
-
     if (confirmed !== true) {
         throw assignmentError("Assignment confirmation required");
     }
-
     if (!["project", "enterprise"].includes(assignType)) {
         throw assignmentError("Select Project or Enterprise");
     }
-
     if (!["Day", "Monthly"].includes(paymentType)) {
         throw assignmentError("Select a valid payment type");
     }
-
     if (amount === "" || amount == null || !Number.isFinite(Number(amount)) || Number(amount) <= 0) {
         throw assignmentError("Enter a valid salary amount");
     }
-
     if (overtimeAmount === "" || overtimeAmount == null || !Number.isFinite(Number(overtimeAmount)) || Number(overtimeAmount) < 0) {
         throw assignmentError("Enter a valid overtime rate");
     }
-
     const formattedStart = formatTime(startTime);
     const formattedEnd = formatTime(endTime);
-
     if (startTime === endTime) {
         throw assignmentError("Start time and end time cannot be the same");
     }
-
     const dailyWage = paymentType === "Monthly"
         ? Number((Number(amount) / 30).toFixed(2))
         : Number(amount);
@@ -189,7 +182,6 @@ async function assignAvailableWorker({User, context, body}) {
                 session
             });
             let selectedProject = null;
-
             if (assignType === "project") {
                 const projects = await getAssignmentProjects({
                     User,
@@ -207,9 +199,8 @@ async function assignAvailableWorker({User, context, body}) {
                 .toISOString()
                 .split("T")[0];
             const workerId = String(labour._id);
-
+            const assignedAt = new Date();
             /* Disable previous project assignments */
-
             for (const project of labour.projectData || []) {
                 for (const entry of project.projectLabour || []) {
                     if (String(entry.labourId) === workerId) {
@@ -217,40 +208,32 @@ async function assignAvailableWorker({User, context, body}) {
                     }
                 }
             }
-
             /* Common assignment fields */
-
             labour.assignType = assignType;
             labour.paymentType = paymentType;
             labour.amount = dailyWage;
             labour.startTime = formattedStart;
             labour.endTime = formattedEnd;
             labour.overtimeAmount = Number(overtimeAmount);
-
             labour.usedBy = context.companyId;
             labour.isActiveForVendor = true;
             labour.attendanceStatus = "OUT";
             labour.overtime = false;
             labour.lastUpdateDate = today;
-
             labour.actualInTime = "--:--";
             labour.actualOutTime = "--:--";
             labour.otStartTime = "--:--";
             labour.otEndTime = "--:--";
-
             const creator = labour.createdBy &&
                 mongoose.isValidObjectId(labour.createdBy)
                 ? await User.findById(labour.createdBy)
                     .select("_id")
                     .session(session)
                 : null;
-
             if (!creator) {
                 labour.createdBy = context.companyId;
             }
-
             /* Disable previous project copies */
-
             await User.updateMany(
                 {
                     _id: { $ne: labour._id },
@@ -268,28 +251,24 @@ async function assignAvailableWorker({User, context, body}) {
                     session
                 }
             );
-
             /* Project assignment */
-
             if (assignType === "project") {
                 const entry = {
                     labourId: workerId,
                     labourName: labour.name || "Labour",
                     inLabour: true,
-                    pActualInTime: formattedStart,
-                    pActualOutTime: formattedEnd,
+                    pActualInTime: "--:--",
+                    pActualOutTime: "--:--",
                     potStartTime: "--:--",
                     potEndTime: "--:--",
-                    assignedAt: new Date().toISOString(),
+                    assignedAt: assignedAt.toISOString(),
                     date: today
                 };
-
                 const existingProject = labour.projectData.find(
                     project =>
                         projectKey(project) ===
                         selectedProject.projectId
                 );
-
                 if (existingProject) {
                     existingProject.projectName = selectedProject.projectName;
                     existingProject.projectLabour = (existingProject.projectLabour || [])
@@ -302,33 +281,26 @@ async function assignAvailableWorker({User, context, body}) {
                         projectLabour: [entry]
                     });
                 }
-
                 labour.currentProjectName = selectedProject.projectName;
-                labour.actualInTime = formattedStart;
-                labour.actualOutTime = formattedEnd;
                 const projectObjectId = new mongoose.Types.ObjectId(selectedProject.projectId);
                 const projectFilter = {
                     _id: { $ne: labour._id },
                     $or: [
                         {
-                            "projectData.projectId":
-                                selectedProject.projectId
+                            "projectData.projectId": selectedProject.projectId
                         },
                         {
-                            "projectData._id":
-                                projectObjectId
+                            "projectData._id": projectObjectId
                         }
                     ]
                 };
                 const arrayFilters = [{
                     $or: [
                         {
-                            "project.projectId":
-                                selectedProject.projectId
+                            "project.projectId": selectedProject.projectId
                         },
                         {
-                            "project._id":
-                                projectObjectId
+                            "project._id": projectObjectId
                         }
                     ]
                 }];
@@ -347,8 +319,7 @@ async function assignAvailableWorker({User, context, body}) {
                     projectFilter,
                     {
                         $push: {
-                            "projectData.$[project].projectLabour":
-                                entry
+                            "projectData.$[project].projectLabour": entry
                         }
                     },
                     { arrayFilters, session }
@@ -358,6 +329,48 @@ async function assignAvailableWorker({User, context, body}) {
             }
             labour.markModified("projectData");
             await labour.save({ session });
+            await AIRecruitment.updateOne(
+                {
+                    _id: recruitmentId,
+                    companyId: context.companyId,
+                    createdBy: context.userId,
+                    "labours.labourId": workerId
+                },
+                {
+                    $set: {
+                        "labours.$.assignedProjectId":
+                            selectedProject?.projectId || "",
+                        "labours.$.assignedAt": assignedAt
+                    }
+                },
+                { session }
+            );
+
+            /* ================= LABOUR ASSIGNMENT NOTIFICATION ================= */
+
+            const sender = await User.findById(context.userId)
+                .select("name companyName profilePic companyLogo")
+                .session(session)
+                .lean();
+            await Notification.create(
+                [{
+                    recipients: [{
+                        userId: labour._id,
+                        isRead: false
+                    }],
+                    senderId: context.userId,
+                    senderName: sender?.companyName || sender?.name || context.companyName,
+                    senderPic: sender?.companyLogo || sender?.profilePic || "",
+                    type: "labour_assigned",
+                    title: "New Work Assignment",
+                    message: assignType === "project"
+                        ? `You have been assigned to ${selectedProject.projectName} by ${context.companyName}.`
+                        : `You have been assigned to Enterprise by ${context.companyName}.`,
+                    projectId: selectedProject?.projectId || "",
+                    createdAt: new Date()
+                }],
+                { session }
+            );
             result = {
                 success: true,
                 action: "ASSIGN_LABOUR",
@@ -369,8 +382,8 @@ async function assignAvailableWorker({User, context, body}) {
                     labourId: workerId,
                     name: labour.name,
                     assignType,
-                    projectName:
-                        selectedProject?.projectName || "",
+                    projectId: selectedProject?.projectId || "",
+                    projectName: selectedProject?.projectName || "",
                     paymentType,
                     amount: Number(amount),
                     dailyWage,

@@ -1,4 +1,5 @@
 const mongoose = require("mongoose");
+const path = require("path");
 const {
     notifyProjectCreated
 } = require("./projectNotificationService");
@@ -145,6 +146,17 @@ async function findProject({User, context, projectId, session = null}) {
         company,
         project
     };
+}
+
+/* ================= PROJECT EDIT PERMISSION ================= */
+
+function requireOwnedActiveProject(project, projectId) {
+    if (idOf(project._id) !== idOf(projectId)) {
+        fail("You do not own this project", 403);
+    }
+    if (project.status === "completed") {
+        fail("Completed project cannot be edited", 409);
+    }
 }
 
 /* ================= PROJECT INFORMATION ================= */
@@ -549,6 +561,7 @@ async function updateProject({User, context, projectId, body}) {
                 projectId,
                 session
             });
+        requireOwnedActiveProject(project, projectId);
         if (body.projectName !== undefined) {
             project.projectName = normalizeName(body.projectName);
         }
@@ -575,6 +588,55 @@ async function updateProject({User, context, projectId, body}) {
     });
 }
 
+/* ================= UPDATE PROJECT COVER ================= */
+
+async function updateProjectCover({
+    User,
+    context,
+    projectId,
+    body,
+    file
+}) {
+    requireAdmin(context);
+    if (body.confirmed !== "true") {
+        fail("Cover update confirmation required");
+    }
+    if (!file?.key) {
+        fail("Select a cover image");
+    }
+    const cover = path.basename(file.key);
+    if (!/\.(jpg|jpeg|png|webp)$/i.test(cover)) {
+        fail("Invalid cover image");
+    }
+    return transaction(async session => {
+        const { company, project } =
+            await findProject({
+                User,
+                context,
+                projectId,
+                session
+            });
+        requireOwnedActiveProject(
+            project,
+            projectId
+        );
+        project.cover = cover;
+        company.markModified("projectData");
+        await company.save({ session });
+        await syncProjectInfo({
+            User,
+            project,
+            session
+        });
+        return {
+            success: true,
+            projectId: idOf(projectId),
+            cover,
+            answer: `${project.projectName} cover updated successfully.`
+        };
+    });
+}
+
 /* ================= ADD OWNER OR SUPPORT ================= */
 
 async function addProjectMember({User, context, projectId, memberId, type, confirmed}) {
@@ -593,6 +655,7 @@ async function addProjectMember({User, context, projectId, memberId, type, confi
                 projectId,
                 session
             });
+        requireOwnedActiveProject(project, projectId);
         const member = await resolveMember({
             User,
             context,
@@ -633,6 +696,120 @@ async function addProjectMember({User, context, projectId, memberId, type, confi
         return {
             success: true,
             answer: `${member.name} added to ${project.projectName} successfully.`
+        };
+    });
+}
+
+/* ================= REMOVE OR REPLACE PROJECT MEMBER ================= */
+
+async function changeProjectMember({User, context, projectId, body}) {
+    requireAdmin(context);
+    if (body.confirmed !== true) {
+        fail("Member change confirmation required");
+    }
+    const { type, operation } = body;
+    if (!["owner", "support"].includes(type)) {
+        fail("Invalid member type");
+    }
+    if (!["remove", "replace"].includes(operation)) {
+        fail("Invalid member operation");
+    }
+    const oldMemberId = validId(body.memberId);
+    return transaction(async session => {
+        const { company, project } =
+            await findProject({
+                User,
+                context,
+                projectId,
+                session
+            });
+        requireOwnedActiveProject(
+            project,
+            projectId
+        );
+        const field = type === "owner"
+            ? "propertyOwners"
+            : "supportSources";
+        const members = project[field] || [];
+        const oldMember = members.find(item =>
+            idOf(item._id) === idOf(oldMemberId)
+        );
+        if (!oldMember) {
+            fail("Project member not found", 404);
+        }
+        let replacement = null;
+        if (operation === "replace") {
+            replacement = await resolveMember({
+                User,
+                context,
+                memberId: body.replacementId,
+                type,
+                session
+            });
+            const duplicate = [
+                ...(project.propertyOwners || []),
+                ...(project.supportSources || [])
+            ].some(item =>
+                idOf(item._id) ===
+                idOf(replacement._id)
+            );
+            if (duplicate) {
+                fail("Replacement member already exists");
+            }
+        }
+        const updatedMembers = members.filter(item =>
+            idOf(item._id) !== idOf(oldMemberId)
+        );
+        if (replacement) {
+            updatedMembers.push(replacement);
+        }
+        project[field] = updatedMembers;
+        company.markModified("projectData");
+        await company.save({ session });
+        await User.updateMany(
+            {
+                $or: [
+                    { _id: oldMemberId },
+                    {
+                        usedBy: idOf(oldMemberId),
+                        role: { $ne: "labour" }
+                    }
+                ],
+                _id: {
+                    $ne: company._id
+                },
+                "projectData.projectId":
+                    validId(projectId)
+            },
+            {
+                $pull: {
+                    projectData: {
+                        projectId: validId(projectId)
+                    }
+                }
+            },
+            { session }
+        );
+        if (replacement) {
+            await syncMember({
+                User,
+                member: replacement,
+                project,
+                inProject: type === "owner",
+                session
+            });
+        }
+        await syncProjectInfo({
+            User,
+            project,
+            session
+        });
+        return {
+            success: true,
+            projectId: idOf(projectId),
+            answer: replacement
+                ? `${oldMember.name} replaced with ${replacement.name}.`
+                : `${oldMember.name} removed from ${project.projectName}.`
         };
     });
 }
@@ -827,7 +1004,9 @@ module.exports = {
     lookupMember,
     createProject,
     updateProject,
+    updateProjectCover,
     addProjectMember,
+    changeProjectMember,
     updateProjectStatus,
     deleteProjects
 };

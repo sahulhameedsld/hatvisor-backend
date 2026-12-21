@@ -3,6 +3,9 @@ const mongoose = require("mongoose");
 const Notification = require("../models/Notification");
 const AIConversation = require("./conversationModel");
 const { 
+    getProjectActivity 
+} = require("./projectActivityService");
+const { 
     getAgentContext
 } = require("./agentPermissions");
 const {
@@ -47,6 +50,9 @@ const {
 } = require("./companyReplyNotificationService");
 const createProjectRoutes =
     require("./projectRoutes");
+const createProjectDashboardRoutes =
+    require("./projectDashboardRoutes");
+
 module.exports = function createAgentRoutes({
     User,
     Message,
@@ -91,9 +97,7 @@ module.exports = function createAgentRoutes({
             res.setHeader("Cache-Control", "no-store");
             return res.json({
                 success: true,
-                available: Boolean(
-                    process.env.GEMINI_API_KEY
-                ),
+                available: Boolean(process.env.GEMINI_API_KEY),
                 userName: req.agentContext.userName,
                 companyName: req.agentContext.companyName
             });
@@ -322,35 +326,41 @@ module.exports = function createAgentRoutes({
         }
     });
 
-    /* ================= AI NOTIFICATION TYPES ================= */
-
-    const aiNotificationTypes = [
-        "ai_labour_available",
-        "ai_labour_unavailable",
-        "ai_company_reply",
-        "ai_project_created"
-    ];
-
     /* ================= GET AI NOTIFICATIONS ================= */
 
-    router.get("/notifications", verifyToken, verifyAgentAccess, async (req, res) => {
+    router.get("/notifications", verifyToken, async (req, res) => {
         res.setHeader("Cache-Control", "no-store");
         try {
-            const userId = req.agentContext.userId;
+            const userId = req.authUserId;
+            if (!mongoose.isValidObjectId(userId)) {
+                return res.status(401).json({
+                    success: false,
+                    message: "Authentication required"
+                });
+            }
+
             /* ================= SYNC COMPANY REPLIES ================= */
+
             try {
+                const context = await getAgentContext(
+                    User,
+                    userId
+                );
                 await syncCompanyReplyNotifications({
                     User,
                     Message,
-                    context: req.agentContext
+                    context
                 });
             } catch (syncError) {
-                console.error("AI company reply sync error:", syncError.name);
+                if (syncError.status !== 403) {
+                    console.error("AI company reply sync error:", syncError.name);
+                }
             }
-            /* ================= EXISTING NOTIFICATIONS ================= */
+
+            /* ================= ALL RECIPIENT NOTIFICATIONS ================= */
+
             const items = await Notification.find({
-                "recipients.userId": userId,
-                type: { $in: aiNotificationTypes }
+                "recipients.userId": userId
             })
                 .sort({ createdAt: -1 })
                 .limit(30)
@@ -376,25 +386,39 @@ module.exports = function createAgentRoutes({
                     isRead: recipient?.isRead === true
                 };
             });
-            return res.json({ success: true, notifications });
+            return res.json({
+                success: true,
+                notifications
+            });
         } catch (error) {
             console.error("AI notification fetch error:", error.name);
-            return res.status(500).json({ success: false, message: "Unable to retrieve notifications" });
+            return res.status(500).json({
+                success: false,
+                message: "Unable to retrieve notifications"
+            });
         }
     });
 
     /* ================= MARK AI NOTIFICATION READ ================= */
 
-    router.post("/notifications/:id/read", verifyToken, verifyAgentAccess, async (req, res) => {
+    router.post("/notifications/:id/read", verifyToken, async (req, res) => {
         try {
+            if (!mongoose.isValidObjectId(req.authUserId)) {
+                return res.status(401).json({
+                    success: false,
+                    message: "Authentication required"
+                });
+            }
             if (!mongoose.isValidObjectId(req.params.id)) {
-                return res.status(400).json({ success: false, message: "Invalid notification" });
+                return res.status(400).json({
+                    success: false,
+                    message: "Invalid notification"
+                });
             }
             const result = await Notification.updateOne(
                 {
                     _id: req.params.id,
-                    type: { $in: aiNotificationTypes },
-                    "recipients.userId": req.agentContext.userId
+                    "recipients.userId": req.authUserId
                 },
                 {
                     $set: {
@@ -403,11 +427,19 @@ module.exports = function createAgentRoutes({
                 }
             );
             if (!result.matchedCount) {
-                return res.status(404).json({ success: false, message: "Notification not found" });
+                return res.status(404).json({
+                    success: false,
+                    message: "Notification not found"
+                });
             }
-            return res.json({ success: true });
+            return res.json({
+                success: true
+            });
         } catch (error) {
-            return res.status(500).json({ success: false, message: "Unable to update notification" });
+            return res.status(500).json({
+                success: false,
+                message: "Unable to update notification"
+            });
         }
     });
 
@@ -790,10 +822,12 @@ module.exports = function createAgentRoutes({
             const context = req.agentContext;
             const [
                 labourResult,
-                companyResult
+                companyResult,
+                projectResponses
             ] = await Promise.all([
                 getRecruitmentHistory({ context }),
-                getCompanyEnquiryHistory({ context })
+                getCompanyEnquiryHistory({ context }),
+                getProjectActivity({ User, context })
             ]);
             const labourResponses = (
                 labourResult.recruitments || []
@@ -820,7 +854,8 @@ module.exports = function createAgentRoutes({
             }));
             const responses = [
                 ...labourResponses,
-                ...companyResponses
+                ...companyResponses,
+                ...projectResponses
             ].sort((a, b) =>
                 new Date(b.createdAt) -
                 new Date(a.createdAt)
@@ -842,6 +877,15 @@ module.exports = function createAgentRoutes({
 
     router.use("/projects",
         createProjectRoutes({
+            User,
+            verifyToken,
+            verifyAgentAccess
+        })
+    );
+    
+    /* ================= AI PROJECT DASHBOARD ================= */
+
+    router.use("/project-dashboard", createProjectDashboardRoutes({
             User,
             verifyToken,
             verifyAgentAccess

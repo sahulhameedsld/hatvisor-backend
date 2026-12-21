@@ -29,8 +29,10 @@ const NotificationSchema = new mongoose.Schema({
   type: { 
     type: String, 
     enum: [
-      "project_assigned", 
+      "project_assigned",
+      "labour_assigned", 
       "material_shipped", 
+      "material_reorder",
       "feed_like", 
       "task_media_upload", 
       "task_comment", 

@@ -7,6 +7,7 @@ const {
     createProject,
     updateProject,
     addProjectMember,
+    changeProjectMember,
     updateProjectStatus,
     deleteProjects
 } = require("./projectService");
@@ -129,6 +130,13 @@ module.exports = function createProjectRoutes({
                 type: "support"
             })
         )
+    );
+    
+    /* ================= CHANGE PROJECT MEMBER ================= */
+
+    router.post(
+        "/:id/members/change",
+        handle(changeProjectMember)
     );
     return router;
 };

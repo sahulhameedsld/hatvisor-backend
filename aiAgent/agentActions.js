@@ -8,6 +8,10 @@ const {
 const {
     searchNearbyCompanies
 } = require("./companyService");
+const {
+    countProjects
+} = require("./projectService");
+
 const ACTIONS = Object.freeze({
     CHAT: "CHAT",
     SEARCH_LABOUR: "SEARCH_LABOUR",
@@ -148,37 +152,105 @@ async function executeAgentAction(intent, context, User, location) {
         case ACTIONS.ADD_PROPERTY_OWNER:
         case ACTIONS.ADD_SUPPORT_SOURCE:
         case ACTIONS.UPDATE_PROJECT_STATUS:
+        return {
+            success: true,
+            action,
+            status: "project_workflow",
+            answer: intent.reply || "Let's manage your project.",
+            data: {
+                field: intent.params?.field || "",
+                status: intent.params?.status === "completed"
+                    ? "completed"
+                    : intent.params?.status === "onprogress"
+                        ? "onprogress"
+                        : ""
+            }
+        };
+
+        case ACTIONS.PROJECT_DASHBOARD: {
+            const allowedTabs = [
+                "tasks",
+                "labours",
+                "employees",
+                "stock",
+                "info"
+            ];
+            const tab = allowedTabs.includes(intent.params?.tab)
+                ? intent.params.tab
+                : "tasks";
             return {
                 success: true,
-                action,
-                status: "project_workflow",
-                answer: intent.reply ||
-                    "Let's manage your project.",
+                action: ACTIONS.PROJECT_DASHBOARD,
+                status: "project_dashboard_workflow",
+                answer: intent.reply || "Please select a project.",
                 data: {
-                    field: intent.params?.field || "",
-                    status:
-                        intent.params?.status === "completed"
-                            ? "completed"
-                            : intent.params?.status === "onprogress"
-                                ? "onprogress"
-                                : ""
+                    tab,
+                    recentAssignment:
+                        intent.params?.recentAssignment === true,
+                    operation:
+                        String(
+                            intent.params?.operation || "list"
+                        ).slice(0, 50),
+                    projectName:
+                        String(
+                            intent.params?.projectName || ""
+                        ).slice(0, 200),
+                    labourName:
+                        String(
+                            intent.params?.labourName || ""
+                        ).slice(0, 100),
+                    phone:
+                        String(
+                            intent.params?.phone || ""
+                        ).slice(0, 20),
+                    materialName:
+                        String(
+                            intent.params?.materialName || ""
+                        ).slice(0, 200),
+                    destinationProjectName:
+                        String(
+                            intent.params?.destinationProjectName || ""
+                        ).slice(0, 200)
                 }
             };
+        }
+
+        /* ================= PROJECT GROUP CHAT ================= */
+
+        case ACTIONS.PROJECT_GROUP_CHAT: {
+            return {
+                success: true,
+                action: ACTIONS.PROJECT_GROUP_CHAT,
+                status: "project_group_chat_workflow",
+                answer: intent.reply || "Select a project to send your message.",
+                data: {
+                    projectName:
+                        String(
+                            intent.params?.projectName || ""
+                        ).slice(0, 200),
+
+                    message:
+                        String(
+                            intent.params?.message || ""
+                        ).slice(0, 10000)
+                }
+            };
+        }
+
+        /* ================= EXISTING ACTIONS ================= */
 
         case ACTIONS.ASSIGN_LABOUR:
         case ACTIONS.CONTACT_COMPANY:
         case ACTIONS.COMPANY_DETAIL:
         case ACTIONS.COMPANY_DASHBOARD:
-        case ACTIONS.PROJECT_DASHBOARD:
         case ACTIONS.GROUP_CHAT:
-        case ACTIONS.PROJECT_GROUP_CHAT:
-            return {
-                success: true,
-                answer: "I understand your request. This action is not connected yet. No changes have been made.",
-                action,
-                status: "not_connected",
-                data: null
-            };
+        return {
+            success: true,
+            answer: "I understand your request. This action is not connected yet. No changes have been made.",
+            action,
+            status: "not_connected",
+            data: null
+        };
         default:
             return {
                 success: false,

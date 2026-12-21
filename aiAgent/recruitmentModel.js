@@ -62,6 +62,14 @@ const recruitmentLabourSchema = new mongoose.Schema({
     failureReason: {
         type: String,
         default: ""
+    },
+    assignedProjectId: {
+        type: String,
+        default: ""
+    },
+    assignedAt: {
+        type: Date,
+        default: null
     }
 }, {
     _id: false
