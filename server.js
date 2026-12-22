@@ -1756,6 +1756,10 @@ const MessageSchema = new mongoose.Schema({
   senderId: String,
   receiverId: String,
   text: String,
+  readAt: {
+    type: Date,
+    default: null
+  },
   productId: {
     type: mongoose.Schema.Types.ObjectId,
     default: null
@@ -3459,6 +3463,195 @@ app.get("/inbox/:userId", async (req, res) => {
   } catch (err) {
     console.log(err);
     res.status(500).json({ message: "Inbox failed" });
+  }
+});
+
+/* ================= INBOX READ / UNREAD FILTER ================= */
+
+app.get("/api/personal-inbox/:userId", verifyToken, async (req, res) => {
+  res.setHeader("Cache-Control", "no-store");
+
+  try {
+    const userId = String(req.authUserId || "");
+
+    if (
+      !mongoose.isValidObjectId(userId) ||
+      userId !== req.params.userId
+    ) {
+      return res.status(403).json({
+        message: "Inbox access denied"
+      });
+    }
+
+    const rows = await Message.aggregate([
+      {
+        $match: {
+          senderId: { $ne: "" },
+          receiverId: { $ne: "" },
+          $or: [
+            { senderId: userId },
+            { receiverId: userId }
+          ]
+        }
+      },
+      {
+        $sort: {
+          createdAt: -1,
+          _id: -1
+        }
+      },
+      {
+        $group: {
+          _id: {
+            $cond: [
+              { $eq: ["$senderId", userId] },
+              "$receiverId",
+              "$senderId"
+            ]
+          },
+
+          lastMessage: {
+            $first: "$text"
+          },
+
+          productId: {
+            $first: "$productId"
+          },
+
+          time: {
+            $first: "$createdAt"
+          },
+
+          unreadCount: {
+            $sum: {
+              $cond: [
+                {
+                  $and: [
+                    { $eq: ["$receiverId", userId] },
+                    { $ne: ["$senderId", userId] },
+                    {
+                      $eq: [
+                        { $type: "$readAt" },
+                        "null"
+                      ]
+                    }
+                  ]
+                },
+                1,
+                0
+              ]
+            }
+          }
+        }
+      },
+      {
+        $sort: {
+          time: -1,
+          _id: 1
+        }
+      }
+    ]);
+
+    const ids = rows
+      .map(row => row._id)
+      .filter(id =>
+        typeof id === "string" &&
+        mongoose.isValidObjectId(id)
+      );
+
+    const users = await User.find({
+      _id: { $in: ids }
+    })
+      .select("_id name companyName profilePic companyLogo")
+      .lean();
+
+    const byId = new Map(
+      users.map(u => [String(u._id), u])
+    );
+
+    const inbox = rows.flatMap(row => {
+      const u = byId.get(String(row._id));
+
+      if (!u) return [];
+
+      return [{
+        userId: String(u._id),
+
+        name: u.companyName || u.name,
+
+        profilePic: u.companyLogo || u.profilePic,
+
+        lastMessage:
+          row.lastMessage ||
+          (row.productId ? "Product attachment" : ""),
+
+        time: row.time,
+
+        unreadCount: row.unreadCount,
+
+        isRead: row.unreadCount === 0
+      }];
+    });
+
+    return res.json(inbox);
+
+  } catch (err) {
+    console.error("Personal inbox error:", err.name);
+
+    return res.status(500).json({
+      message: "Unable to retrieve inbox"
+    });
+  }
+});
+
+/* ================= MARK INCOMING MESSAGES AS READ ================= */
+
+app.post("/api/personal-inbox/read", verifyToken, async (req, res) => {
+  res.setHeader("Cache-Control", "no-store");
+  try {
+    const userId = String(req.authUserId || "");
+    const { senderId, messageIds } = req.body || {};
+    if (!mongoose.isValidObjectId(userId)) {
+      return res.status(401).json({ message: "Authentication required" });
+    }
+    if (
+      typeof senderId !== "string" ||
+      !mongoose.isValidObjectId(senderId) ||
+      senderId === userId ||
+      !Array.isArray(messageIds) ||
+      messageIds.length === 0 ||
+      messageIds.length > 200 ||
+      messageIds.some(id =>
+        typeof id !== "string" ||
+        !mongoose.isValidObjectId(id)
+      )
+    ) {
+      return res.status(400).json({ message: "Invalid message selection" });
+    }
+    const result = await Message.updateMany(
+      {
+        _id: {
+          $in: messageIds
+        },
+        senderId,
+        receiverId: userId,
+        readAt: {
+          $type: 10
+        }
+      },
+      {
+        $set: {
+          readAt: new Date()
+        }
+      }
+    );
+    return res.json({
+      success: true,
+      updatedCount: result.modifiedCount
+    });
+  } catch (err) {
+    console.error("Mark inbox read error:", err.name);
+    return res.status(500).json({ message: "Unable to mark messages read" });
   }
 });
 
