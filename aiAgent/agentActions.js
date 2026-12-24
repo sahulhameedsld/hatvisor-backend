@@ -14,6 +14,9 @@ const {
 
 const ACTIONS = Object.freeze({
     CHAT: "CHAT",
+    PROFILE_THEME: "PROFILE_THEME",
+    PROFILE_INBOX: "PROFILE_INBOX",
+    MANUAL_HELP: "MANUAL_HELP",
     SEARCH_LABOUR: "SEARCH_LABOUR",
     CONTACT_LABOUR: "CONTACT_LABOUR",
     CHECK_LABOUR_REPLIES: "CHECK_LABOUR_REPLIES",
@@ -50,14 +53,52 @@ async function executeAgentAction(intent, context, User, location) {
         };
     }
     switch (action) {
-        case ACTIONS.CHAT:
+        /* ================= PROFILE DASHBOARD THEME ================= */
+        case ACTIONS.PROFILE_THEME: if (context.role !== "company") {
             return {
                 success: true,
-                answer: intent.reply,
-                action,
+                action: ACTIONS.CHAT,
                 status: "conversation",
+                answer: "Only the company owner can change dashboard header colours.",
                 data: null
             };
+        }
+        return {
+            success: true,
+            action,
+            status: "profile_workflow",
+            answer: "Select and preview the dashboard header colours.",
+            data: {
+                target:
+                    intent.params?.target === "project"
+                        ? "project"
+                        : "company",
+                projectName:
+                    String(intent.params?.projectName || "").slice(0, 200)
+            }
+        };
+        /* ================= PERSONAL INBOX ================= */
+        case ACTIONS.PROFILE_INBOX: return {
+            success: true,
+            action,
+            status: "profile_workflow",
+            answer: "I will show your unread personal messages.",
+            data: {
+                period:
+                    intent.params?.period === "today"
+                        ? "today"
+                        : "all",
+                instruction:
+                    String(intent.params?.instruction || "").slice(0, 2000)
+            }
+        };
+        case ACTIONS.CHAT: return {
+            success: true,
+            answer: intent.reply,
+            action,
+            status: "conversation",
+            data: null
+        };
         case ACTIONS.SEARCH_LABOUR: {
             const jobRole = typeof intent.params?.jobRole === "string"
                 ? intent.params.jobRole.trim().slice(0, 80)

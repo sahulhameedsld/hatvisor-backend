@@ -52,11 +52,16 @@ const createProjectRoutes =
     require("./projectRoutes");
 const createProjectDashboardRoutes =
     require("./projectDashboardRoutes");
+const createProfileRoutes =
+    require("./profileRoutes");
 
 module.exports = function createAgentRoutes({
     User,
     Message,
-    verifyToken
+    verifyToken,
+    findRelevantGuideSections,
+    s3,
+    getS3ImageKey
 }) {
     const router = express.Router();
     const activeRequests = new Set();
@@ -166,6 +171,45 @@ module.exports = function createAgentRoutes({
                     question,
                     history
                 );
+                // RESTRICTED FEATURE MANUAL HELP
+                if (intent.action === "MANUAL_HELP") {
+                    const terms = {
+                        profile_picture: "profile picture DP camera upload",
+                        profile_location: "profile location map picker",
+                        switch_account: "switch account",
+                        account_role: "switch personal company labour role",
+                        delete_account: "delete account settings"
+                    };
+                    const topic = intent.params?.topic;
+                    const extra = Object.hasOwn(terms, topic)
+                        ? terms[topic]
+                        : "";
+                    let sections = [];
+                    try {
+                        sections = await findRelevantGuideSections(
+                            question + " " + extra,
+                            history
+                        );
+                    } catch (error) {
+                        console.error("Guide retrieval:", error.name);
+                    }
+                    const manual = await understandCommand(
+                        question,
+                        history,
+                        {
+                            mode: "manualHelp",
+                            guideSections: sections
+                        }
+                    );
+                    return res.json({
+                        success: true,
+                        action: "CHAT",
+                        status: "manual_help",
+                        answer: manual.reply,
+                        reply: manual.reply,
+                        data: null
+                    });
+                }
                 // VALIDATE AND ROUTE ACTION
                 const actionLocation = intent.action === "SEARCH_COMPANY"
                     ? req.body?.companyLocation || req.body?.location
@@ -857,8 +901,7 @@ module.exports = function createAgentRoutes({
                 ...companyResponses,
                 ...projectResponses
             ].sort((a, b) =>
-                new Date(b.createdAt) -
-                new Date(a.createdAt)
+                new Date(b.createdAt) - new Date(a.createdAt)
             );
             return res.json({
                 success: true,
@@ -891,5 +934,17 @@ module.exports = function createAgentRoutes({
             verifyAgentAccess
         })
     );
+
+    /* ================= AI PROFILE ROUTES ================= */
+
+    router.use("/profile", createProfileRoutes({
+        User,
+        Message,
+        verifyToken,
+        verifyAgentAccess,
+        s3,
+        getS3ImageKey
+    }));
+    
     return router;
 };

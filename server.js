@@ -11381,7 +11381,10 @@ app.post("/api/help-support/chat", verifyToken, async (req, res) => {
 app.use("/api/ai-agent", createAgentRoutes({
   User,
   Message,
-  verifyToken
+  verifyToken,
+  findRelevantGuideSections,
+  s3,
+  getS3ImageKey
 }));
 
 /* ================= SERVER ================= */
