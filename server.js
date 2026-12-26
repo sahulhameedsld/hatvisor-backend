@@ -2021,6 +2021,9 @@ app.put("/updateUser/:id", async(req,res)=>{
         }
       }
     }
+    delete updateQuery.$set.name;
+    delete updateQuery.$set.phone;
+    delete updateQuery.$set.email;
     const user = await User.findByIdAndUpdate(
       req.params.id,
       updateQuery,
@@ -8118,6 +8121,14 @@ app.get("/getGlobalHomeFeed", async (req, res) => {
     if (!currentUser) {
       return res.status(404).json({ msg: "Current user account reference breakdown context" });
     }
+    const savedIds = new Set(
+      (
+        await SavedCache.distinct(
+          "projectId",
+          { userId }
+        )
+      ).map(String)
+    );
     const userLat = currentUser.propertyDetails?.location?.lat || 13.0827; 
     const userLng = currentUser.propertyDetails?.location?.lng || 80.2707;
     const twentyFourHoursAgo = new Date(Date.now() - 24 * 60 * 60 * 1000);
@@ -8156,8 +8167,8 @@ app.get("/getGlobalHomeFeed", async (req, res) => {
             likedByFeed: project.likedByFeed || [],
             savedByFeed: project.savedByFeed || [],
             isEmployeeCopy: Boolean(vendor.usedBy),
-            isSavedByUser: (project.savedByFeed || []).some(
-              savedUserId => String(savedUserId) === String(userId)
+            isSavedByUser: savedIds.has(
+              String(project.projectId || project._id)
             ),
             likeCount: project.likeCount || 0,
             distanceFromUser: computedDistance,
@@ -8398,6 +8409,7 @@ app.post("/handleFeedAction/:actionType", async (req, res) => {
         },
         projectName: proj.projectName,
         feedDescription: feedDescription || proj.feedDescription || "",
+        tags: proj.tags || [],
         likeCount: proj.likeCount !== undefined
           ? proj.likeCount
           : (proj.likedByFeed?.length || 0),

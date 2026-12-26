@@ -54,6 +54,8 @@ const createProjectDashboardRoutes =
     require("./projectDashboardRoutes");
 const createProfileRoutes =
     require("./profileRoutes");
+const createHomeRoutes =
+    require("./homeRoutes");
 
 module.exports = function createAgentRoutes({
     User,
@@ -166,12 +168,26 @@ module.exports = function createAgentRoutes({
                 : [];
             activeRequests.add(userId);
             try {
-                // UNDERSTAND USER COMMAND
-                const intent = await understandCommand(
-                    question,
-                    history
-                );
-                // RESTRICTED FEATURE MANUAL HELP
+                /* ================= UNDERSTAND USER COMMAND ================= */
+                const directProfilePicture =
+                    /\b(?:profile\s*(?:pic(?:ture)?|photo|dp)|dp)\b/i
+                        .test(question) &&
+                    /\b(?:change|update|upload|replace|edit|set|how|maathu|maathunga|maathanum|maathura)\b/i
+                        .test(question) &&
+                    !/\b(?:message|msg|reply|draft|send|employee|labour|customer|company|project)\b/i
+                        .test(question);
+                const intent = directProfilePicture
+                    ? {
+                        action: "MANUAL_HELP",
+                        params: {
+                            topic: "profile_picture"
+                        }
+                    }
+                    : await understandCommand(
+                        question,
+                        history
+                    );
+                /* ================= RESTRICTED FEATURE MANUAL HELP ================= */
                 if (intent.action === "MANUAL_HELP") {
                     const terms = {
                         profile_picture: "profile picture DP camera upload",
@@ -185,28 +201,74 @@ module.exports = function createAgentRoutes({
                         ? terms[topic]
                         : "";
                     let sections = [];
+                    let guideTimer;
+                    /* ================= READ EXISTING USER GUIDE ================= */
                     try {
-                        sections = await findRelevantGuideSections(
-                            question + " " + extra,
-                            history
-                        );
+                        const found = await Promise.race([
+                            Promise.resolve().then(() =>
+                                findRelevantGuideSections(
+                                    question + " " + extra,
+                                    extra ? [] : history
+                                )
+                            ),
+                            new Promise(resolve => {
+                                guideTimer = setTimeout(
+                                    () => resolve([]),
+                                    5000
+                                );
+                            })
+                        ]);
+                        sections = Array.isArray(found)
+                            ? found
+                                .filter(
+                                    section =>
+                                        typeof section === "string" &&
+                                        section.trim()
+                                )
+                                .slice(0, 5)
+                            : [];
                     } catch (error) {
-                        console.error("Guide retrieval:", error.name);
+                        console.error("AI Manual Guide retrieval:", error.name);
+                    } finally {
+                        clearTimeout(guideTimer);
                     }
-                    const manual = await understandCommand(
-                        question,
-                        history,
-                        {
-                            mode: "manualHelp",
-                            guideSections: sections
+                    /* ================= SAFE DEFAULT RESPONSE ================= */
+                    let answer =
+                        "This change must be performed manually in Hatvisor. " +
+                        "Please open Help & Support for the instructions. " +
+                        "The relevant user guide section is not available right now.";
+                    /* ================= GENERATE MANUAL INSTRUCTIONS ================= */
+                    if (sections.length > 0) {
+                        answer =
+                            "This change must be performed manually.\n\n" +
+                            "Related Hatvisor User Guide instructions:\n\n" +
+                            sections.join("\n\n").slice(0, 3500);
+                        try {
+                            const manual = await understandCommand(
+                                question,
+                                [],
+                                {
+                                    mode: "manualHelp",
+                                    guideSections: sections
+                                }
+                            );
+                            if (
+                                manual.action === "CHAT" &&
+                                manual.reply?.trim()
+                            ) {
+                                answer = manual.reply;
+                            }
+                        } catch (error) {
+                            console.error("AI Manual Help fallback:", error.name);
                         }
-                    );
+                    }
+                    /* ================= RETURN READ-ONLY GUIDANCE ================= */
                     return res.json({
                         success: true,
                         action: "CHAT",
                         status: "manual_help",
-                        answer: manual.reply,
-                        reply: manual.reply,
+                        answer,
+                        reply: answer,
                         data: null
                     });
                 }
@@ -220,7 +282,6 @@ module.exports = function createAgentRoutes({
                     User,
                     actionLocation
                 );
-
                 return res.json({ ...result, reply: result.answer });
             } catch (error) {
                 console.error("Hatvisor AI Agent error:", error.name);
@@ -944,6 +1005,16 @@ module.exports = function createAgentRoutes({
         verifyAgentAccess,
         s3,
         getS3ImageKey
+    }));
+
+    /* ================= AI HOME HEADER ROUTES ================= */
+
+    router.use("/home", createHomeRoutes({
+        User,
+        Message,
+        verifyToken,
+        verifyAgentAccess,
+        s3
     }));
     
     return router;

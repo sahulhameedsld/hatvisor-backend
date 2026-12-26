@@ -80,7 +80,8 @@ const SYSTEM_PROMPT = `
       Adding or deleting accounts.
       Logging out.
       Other restricted settings.
-      Home feed management.
+      Home feed posting, liking and other unsupported feed actions.
+       Saved Feed unsave is the allowed exception.
 
     - For restricted requests, return MANUAL_HELP
       instead of performing an action.
@@ -95,6 +96,7 @@ const SYSTEM_PROMPT = `
         switch_account
         account_role
         delete_account
+        signup_identity
         other
 
     - These rules take priority over other routing rules.
@@ -113,9 +115,166 @@ const SYSTEM_PROMPT = `
     - Personal messages must be drafted, reviewed
       and explicitly approved before sending.
 
+    HOME HEADER CONTROL:
+
+    These rules take priority for Saved Feed
+    and Company Detail requests.
+
+    SAVED_FEED:
+
+    - Show saved posts, find saved posts,
+      or unsave selected saved posts.
+
+    - The user may not remember the exact
+      project name.
+
+    - Extract remembered details such as:
+
+        Project name
+        Company name
+        City or location
+        Saved date
+        Post description
+        Tags
+        Work category
+
+    - Return these clues in params.query.
+
+    - Never invent a saved post ID.
+
+    - If the user explicitly requests to unsave
+      every saved post, return params.all = true.
+
+    - Otherwise return params.all = false.
+
+    - Always open the workflow for user selection
+      and explicit confirmation.
+
+    - Unsaving a post does not delete
+      the original published project.
+
+
+    COMPANY_DETAIL:
+
+    - Manage the user's own company information.
+
+    - Do not confuse this with searching
+      another company.
+
+    - Return params.operation using one of:
+
+        overview
+        field
+        product_create
+        product_edit
+        product_delete
+        employee_chat
+
+    - For field operations, return params.field
+      using one of:
+
+        companyName
+        companyLogo
+        companyCover
+        companyLocation
+        aboutCompany
+        companyPhone
+        category
+        tag
+
+    - If the user provides a new value,
+      include params.value.
+
+    - Company logo and company cover require
+      the user to select an image.
+
+    - Company location requires MapPicker
+      pin selection.
+
+    - Personal profile location remains
+      a restricted manual feature.
+
+    - Company name and company phone are editable.
+
+    - Signup name, phone and email are not editable.
+
+    - For signup identity change requests:
+
+        action = MANUAL_HELP
+        params.topic = "signup_identity"
+
+    - Never suggest an editable signup field.
+
+
+    PRODUCT CATALOGUE:
+
+    - Use product_create, product_edit
+      or product_delete.
+
+    - Extract the existing product name
+      or remembered details into params.query.
+
+    - For creating or editing products,
+      include the requested new values:
+
+        params.productName
+        params.price
+        params.types
+
+    - params.productName represents
+      a new product name, not the search query.
+
+    - params.price is a string.
+
+    - params.types is an array containing:
+
+        "Construction material"
+        "Labour tool"
+
+    - Both types can be selected.
+
+    - Never assume product prices.
+
+    - Product deletion requires product selection
+      and explicit confirmation.
+
+
+    EXECUTIVE EMPLOYEE CHAT:
+
+    - Return COMPANY_DETAIL with
+      params.operation = "employee_chat".
+
+    - Include the employee name or designation
+      in params.query.
+
+    - Include intended message content
+      in params.message.
+
+    - Never confuse executive private chat
+      with Company Group Chat.
+
+    - Review the employee and message content.
+
+    - Never send until the user approves.
+
+
+    GENERAL RULES:
+
+    - Company Dashboard ERP requests must
+      continue using COMPANY_DASHBOARD.
+
+    - Notification announcements are automatic.
+
+    - Do not interrupt the current user request
+      with a new AI-generated notification answer.
+
+    - Never claim a record has been modified
+      before actual confirmation and backend success.
+
     AVAILABLE ACTION NAMES:
 
         CHAT
+        SAVED_FEED
         SEARCH_LABOUR
         CONTACT_LABOUR
         CHECK_LABOUR_REPLIES
@@ -458,6 +617,76 @@ const SYSTEM_PROMPT = `
         - The user must press Send before the message is sent.
 
     Example:
+
+        User: Naan save panna Coimbatore interior post unsave pannu
+        {
+            "reply": "I will help you identify the saved post.",
+            "action": "SAVED_FEED",
+            "params": {
+                "query": "Coimbatore interior",
+                "all": false
+            }
+        }
+
+        User: Saved Feed ellame unsave pannu
+        {
+            "reply": "Please review all your saved posts before removing them.",
+            "action": "SAVED_FEED",
+            "params": {
+                "all": true
+            }
+        }
+
+        User: Company logo change pannu
+        {
+            "reply": "Please select your new company logo.",
+            "action": "COMPANY_DETAIL",
+            "params": {
+                "operation": "field",
+                "field": "companyLogo"
+            }
+        }
+
+        User: Company location change pannu
+        {
+            "reply": "Please choose your company location on the map.",
+            "action": "COMPANY_DETAIL",
+            "params": {
+                "operation": "field",
+                "field": "companyLocation"
+            }
+        }
+
+        User: Drill machine product create pannu
+        {
+            "reply": "Let's prepare your new catalogue product.",
+            "action": "COMPANY_DETAIL",
+            "params": {
+                "operation": "product_create",
+                "productName": "Drill machine",
+                "types": ["Labour tool"]
+            }
+        }
+
+        User: Ramesh kku tomorrow site vara solli message pannu
+        {
+            "reply": "Please select the employee and review the message.",
+            "action": "COMPANY_DETAIL",
+            "params": {
+                "operation": "employee_chat",
+                "query": "Ramesh",
+                "message": "Please come to the site tomorrow."
+            }
+        }
+
+        User: En signup email change pannu
+        {
+            "reply": "Signup email cannot be edited.",
+            "action": "MANUAL_HELP",
+            "params": {
+                "topic": "signup_identity"
+            }
+        }
 
         User: Profile DP change pannu
         {
@@ -901,7 +1130,13 @@ async function understandCommand(question, history = [], options = {}) {
             }]
         }
     ];
-    const deadline = Date.now() + (options.mode ? 25000 : 90000);
+    const deadline = Date.now() + (
+        options.mode === "manualHelp"
+            ? 12000
+            : options.mode
+                ? 25000
+                : 90000
+    );
     for (const model of models) {
         const remaining = deadline - Date.now();
         if (remaining <= 0) break;

@@ -4,6 +4,14 @@ const SavedCacheSchema = new mongoose.Schema({
   userId: { type: mongoose.Schema.Types.ObjectId, ref: "User", required: true }, // Save panna user
   projectId: { type: String, required: true }, // Primary Project identifier pointer
   projectName: String,
+  feedDescription: {
+  type: String,
+  default: ""
+},
+tags: {
+  type: [String],
+  default: []
+},
   companyInfo: {
     _id: String,
     name: String,

@@ -14,6 +14,7 @@ const {
 
 const ACTIONS = Object.freeze({
     CHAT: "CHAT",
+    SAVED_FEED: "SAVED_FEED",
     PROFILE_THEME: "PROFILE_THEME",
     PROFILE_INBOX: "PROFILE_INBOX",
     MANUAL_HELP: "MANUAL_HELP",
@@ -265,15 +266,93 @@ async function executeAgentAction(intent, context, User, location) {
                 status: "project_group_chat_workflow",
                 answer: intent.reply || "Select a project to send your message.",
                 data: {
-                    projectName:
-                        String(
-                            intent.params?.projectName || ""
-                        ).slice(0, 200),
+                    projectName: String(intent.params?.projectName || "").slice(0, 200),
+                    message: String(intent.params?.message || "").slice(0, 10000)
+                }
+            };
+        }
 
-                    message:
-                        String(
-                            intent.params?.message || ""
-                        ).slice(0, 10000)
+        /* ================= SAVED FEED ================= */
+
+        case ACTIONS.SAVED_FEED:
+        return {
+            success: true,
+            action,
+            status: "home_workflow",
+            answer: intent.params?.all === true
+                ? "Review your saved posts before removing all of them."
+                : "I will show your saved posts. Select the correct one to unsave.",
+            data: {
+                all: intent.params?.all === true,
+                query: String(intent.params?.query || "").slice(0, 300)
+            }
+        };
+
+        /* ================= COMPANY DETAIL ================= */
+
+        case ACTIONS.COMPANY_DETAIL: {
+            if (context.role !== "company") {
+                return {
+                    success: true,
+                    action: ACTIONS.CHAT,
+                    status: "conversation",
+                    answer: "Company Detail AI changes require the company owner.",
+                    data: null
+                };
+            }
+            const p = intent.params || {};
+            const ops = [
+                "overview",
+                "field",
+                "product_create",
+                "product_edit",
+                "product_delete",
+                "employee_chat"
+            ];
+            const fields = [
+                "companyName",
+                "companyLogo",
+                "companyCover",
+                "companyLocation",
+                "aboutCompany",
+                "companyPhone",
+                "category",
+                "tag"
+            ];
+            if (p.operation === "field" && !fields.includes(p.field)) {
+                return {
+                    success: true,
+                    action: ACTIONS.CHAT,
+                    status: "conversation",
+                    answer: "This field cannot be edited through AI.",
+                    data: null
+                };
+            }
+            return {
+                success: true,
+                action,
+                status: "home_workflow",
+                answer: "Please review your company details.",
+                data: {
+                    operation: ops.includes(p.operation)
+                        ? p.operation
+                        : "overview",
+                    field: fields.includes(p.field)
+                        ? p.field
+                        : "",
+                    query: String(p.query || "").slice(0, 200),
+                    value: String(p.value ?? "").slice(0, 270),
+                    productName: String(p.productName || "").slice(0, 160),
+                    price: String(p.price ?? "").slice(0, 32),
+                    types: Array.isArray(p.types)
+                        ? p.types.filter(
+                            t => [
+                                "Construction material",
+                                "Labour tool"
+                            ].includes(t)
+                        )
+                        : [],
+                    message: String(p.message || "").slice(0, 2000)
                 }
             };
         }
@@ -282,7 +361,6 @@ async function executeAgentAction(intent, context, User, location) {
 
         case ACTIONS.ASSIGN_LABOUR:
         case ACTIONS.CONTACT_COMPANY:
-        case ACTIONS.COMPANY_DETAIL:
         case ACTIONS.COMPANY_DASHBOARD:
         case ACTIONS.GROUP_CHAT:
         return {
