@@ -56,6 +56,8 @@ const createProfileRoutes =
     require("./profileRoutes");
 const createHomeRoutes =
     require("./homeRoutes");
+const createCompanyLabourRoutes =
+    require("./companyLabourRoutes");
 
 module.exports = function createAgentRoutes({
     User,
@@ -1006,6 +1008,19 @@ module.exports = function createAgentRoutes({
         s3,
         getS3ImageKey
     }));
+
+    /* ================= AI COMPANY LABOUR ROUTES ================= */
+
+    router.use(
+        "/company-labour",
+        createCompanyLabourRoutes({
+            User,
+            Message,
+            verifyToken,
+            verifyAgentAccess,
+            s3
+        })
+    );
 
     /* ================= AI HOME HEADER ROUTES ================= */
 

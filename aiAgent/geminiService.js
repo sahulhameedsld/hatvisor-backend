@@ -260,8 +260,83 @@ const SYSTEM_PROMPT = `
 
     GENERAL RULES:
 
-    - Company Dashboard ERP requests must
-      continue using COMPANY_DASHBOARD.
+    COMPANY DASHBOARD LABOUR CONTROL:
+
+    - For company labour register, new labour creation,
+    known phone assignment, company roster availability,
+    company IN/OUT, overtime, and labour payment,
+    return COMPANY_DASHBOARD with params.tab = "labours".
+
+    - New Labour creation is company workforce registration,
+    not a restricted personal profile account operation.
+
+    - Removing a labour means releasing the worker from
+    the company list, not permanently deleting the account.
+
+    - params.operation must be one of:
+
+        overview
+        create
+        assign
+        available
+        attendance
+        overtime
+        payment
+
+    - For removing a worker from the company list,
+    use operation "overview" with the phone if provided.
+
+    - Include params.phone only when the user explicitly
+    supplies the phone number.
+
+    - Include params.target as "project" or "enterprise"
+    only when the user specifies the assignment type.
+
+    - Include params.projectName when supplied.
+
+    - For attendance, use params.attendanceAction:
+
+        IN
+        OUT
+        OT_START
+        OT_STOP
+
+    - For stop all overtime use operation "overtime"
+    and attendanceAction "OT_STOP".
+    The user must review and confirm the operation.
+
+    - For payment dates use params.start and params.end
+    in YYYY-MM-DD format when explicitly known.
+
+    - For today or unspecified dates, omit dates.
+    The workflow will use the existing attendance date.
+
+    - Never invent dates, wages, overtime payments,
+    labour names, attendance status or availability.
+
+    - Never ask the user to enter passwords or identity
+    document contents in the AI conversation.
+
+    - Open the dedicated New Labour form to collect
+    password, photos and identity proof.
+
+    - No attendance, payment, assignment or account
+    changes before explicit user confirmation.
+
+    - Company roster availability is different from
+    general public labour search.
+
+    - General public labour search uses SEARCH_LABOUR.
+
+    - Project-specific attendance, transfers,
+    task and stock remain PROJECT_DASHBOARD.
+
+    - Company dashboard header colour changes
+    remain PROFILE_THEME.
+
+    - Other Company Dashboard ERP tabs are not
+    connected yet. Return COMPANY_DASHBOARD with
+    their actual tab, not labours.
 
     - Notification announcements are automatic.
 

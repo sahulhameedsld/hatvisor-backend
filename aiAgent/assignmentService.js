@@ -1,6 +1,7 @@
 const mongoose = require("mongoose");
 const AIRecruitment = require("./recruitmentModel");
 const Notification = require("../models/Notification");
+const Attendance = require("../attendanceModle");
 
 function assignmentError(message, status = 400) {
     const error = new Error(message);
@@ -40,24 +41,36 @@ async function verifyAvailableWorker({User, context, recruitmentId, labourId, se
             }
         }
     }).session(session || null);
-
     if (!recruitment) {
         throw assignmentError("Valid labour availability reply not found", 409);
     }
-
     const labour = await User.findOne({
         _id: labourId,
         role: "labour",
         attendanceStatus: "OUT",
         overtime: { $ne: true },
         assignType: { $in: ["", null, "removed"] },
+        usedBy: { $in: ["", null, context.companyId] },
         "supplyData.dispatchStatus": { $ne: "shipped" }
     }).session(session || null);
-
     if (!labour) {
         throw assignmentError("Worker is no longer available for assignment", 409);
     }
-
+    const alreadyAttended = await Attendance.exists({
+        labourId: labour._id,
+        date: new Date().toISOString().split("T")[0]
+    }).session(session || null);
+    if (
+        alreadyAttended ||
+        (labour.projectData || []).some(p =>
+            (p.projectLabour || []).some(e =>
+                String(e.labourId) === String(labour._id) &&
+                e.inLabour === true
+            )
+        )
+    ) {
+        throw assignmentError("Release active assignment or wait for the next attendance day.", 409);
+    }
     return labour;
 }
 
@@ -134,7 +147,7 @@ async function getAssignmentOptions({User, context, recruitmentId, labourId}) {
 
 /* ================= CONFIRM ASSIGNMENT ================= */
 
-async function assignAvailableWorker({User, context, body}) {
+async function assignAvailableWorker({User, context, body, selectWorker = verifyAvailableWorker}) {
     const {
         recruitmentId,
         labourId,
@@ -174,7 +187,7 @@ async function assignAvailableWorker({User, context, body}) {
     let result;
     try {
         await session.withTransaction(async () => {
-            const labour = await verifyAvailableWorker({
+            const labour = await selectWorker({
                 User,
                 context,
                 recruitmentId,
@@ -329,7 +342,7 @@ async function assignAvailableWorker({User, context, body}) {
             }
             labour.markModified("projectData");
             await labour.save({ session });
-            await AIRecruitment.updateOne(
+            if (recruitmentId) await AIRecruitment.updateOne(
                 {
                     _id: recruitmentId,
                     companyId: context.companyId,
@@ -400,5 +413,7 @@ async function assignAvailableWorker({User, context, body}) {
 }
 module.exports = {
     getAssignmentOptions,
+    getAssignmentProjects,
+    verifyAvailableWorker,
     assignAvailableWorker
 };

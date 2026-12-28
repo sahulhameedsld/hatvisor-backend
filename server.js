@@ -1842,7 +1842,19 @@ app.post("/login", async (req, res) => {
       });
     }
     const user = await User.findOne({ phone });
-    if (!user || user.password !== password) {
+    const storedPassword = user?.password;
+    const passwordOK =
+        typeof storedPassword === "string" &&
+        typeof password === "string" &&
+        (
+            /^\$2[aby]\$/.test(storedPassword)
+                ? await bcrypt.compare(
+                    password,
+                    storedPassword
+                )
+                : storedPassword === password
+        );
+    if (!user || !passwordOK) {
       return res.status(401).json({
         message: "Invalid login"
       });

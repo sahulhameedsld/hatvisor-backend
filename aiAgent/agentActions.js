@@ -357,11 +357,88 @@ async function executeAgentAction(intent, context, User, location) {
             };
         }
 
+        /* ================= COMPANY LABOUR WORKFLOW ================= */
+
+        case ACTIONS.COMPANY_DASHBOARD: {
+            const p = intent.params || {};
+            if (p.tab !== "labours") {
+                return {
+                    success: true,
+                    action,
+                    status: "not_connected",
+                    answer: "Only Company Dashboard Labour is connected now.",
+                    data: null
+                };
+            }
+            if (
+                context.role !== "company" &&
+                ![
+                    "superadmin",
+                    "admin",
+                    "inventorymanager"
+                ].includes(context.subRole)
+            ) {
+                return {
+                    success: true,
+                    action: ACTIONS.CHAT,
+                    status: "conversation",
+                    answer: "Company labour management permission required.",
+                    data: null
+                };
+            }
+            const ops = [
+                "overview",
+                "create",
+                "assign",
+                "available",
+                "attendance",
+                "overtime",
+                "payment"
+            ];
+            return {
+                success: true,
+                action,
+                status: "company_labour_workflow",
+                answer: "Review company labour details and confirm any changes.",
+                data: {
+                    operation: ops.includes(p.operation)
+                        ? p.operation
+                        : "overview",
+                    phone:
+                        typeof p.phone === "string" &&
+                        /^\+?\d{10,15}$/.test(p.phone)
+                            ? p.phone
+                            : "",
+                    projectName: String(p.projectName || "").slice(0, 200),
+                    target:
+                        ["project", "enterprise"].includes(p.target)
+                            ? p.target
+                            : "",
+                    attendanceAction:
+                        [
+                            "IN",
+                            "OUT",
+                            "OT_START",
+                            "OT_STOP"
+                        ].includes(p.attendanceAction)
+                            ? p.attendanceAction
+                            : "",
+                    start:
+                        /^\d{4}-\d{2}-\d{2}$/.test(p.start || "")
+                            ? p.start
+                            : "",
+                    end:
+                        /^\d{4}-\d{2}-\d{2}$/.test(p.end || "")
+                            ? p.end
+                            : ""
+                }
+            };
+        }
+
         /* ================= EXISTING ACTIONS ================= */
 
         case ACTIONS.ASSIGN_LABOUR:
         case ACTIONS.CONTACT_COMPANY:
-        case ACTIONS.COMPANY_DASHBOARD:
         case ACTIONS.GROUP_CHAT:
         return {
             success: true,
