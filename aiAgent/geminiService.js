@@ -77,7 +77,9 @@ const SYSTEM_PROMPT = `
       Personal name, phone and email changes.
       Password changes.
       Switching account or role.
-      Adding or deleting accounts.
+      Adding or deleting personal accounts.
+      Company workforce registration (employee or labour)
+      is an allowed management operation.
       Logging out.
       Other restricted settings.
       Home feed posting, liking and other unsupported feed actions.
@@ -241,8 +243,15 @@ const SYSTEM_PROMPT = `
 
     EXECUTIVE EMPLOYEE CHAT:
 
-    - Return COMPANY_DETAIL with
-      params.operation = "employee_chat".
+    - For explicit Company Detail executive chat, return
+    COMPANY_DETAIL with params.operation = "employee_chat".
+
+    - For ordinary employee messaging, use COMPANY_DASHBOARD
+    with params.tab = "employees" and
+    params.operation = "chat".
+
+    - Show the employee's current work status before
+    sending the message.
 
     - Include the employee name or designation
       in params.query.
@@ -334,9 +343,109 @@ const SYSTEM_PROMPT = `
     - Company dashboard header colour changes
     remain PROFILE_THEME.
 
-    - Other Company Dashboard ERP tabs are not
-    connected yet. Return COMPANY_DASHBOARD with
-    their actual tab, not labours.
+    COMPANY DASHBOARD EMPLOYEE CONTROL:
+
+    - Company employee registration and onboarding are
+    allowed workforce actions, not personal signup,
+    password change, account switching or account deletion.
+
+    - Employee account password and photo must only be
+    entered in the dedicated form, never in chat or history.
+
+    - For company employees, attendance/present/leave counts,
+    finding employees, employee onboarding and leave
+    applications, return COMPANY_DASHBOARD,
+    params.tab = "employees".
+
+    - Attendance is derived from stored leave and week-off
+    records, not labour QR attendance.
+
+    - params.operation must be one of:
+
+        overview
+        find
+        create
+        onboard
+        edit
+        status
+        balance
+        apply_leave
+        chat
+
+    - Create employee account => create.
+
+    - Onboard existing phone => onboard.
+
+    - Edit employee onboarding, allowance, designation,
+    role or week off => edit.
+
+    - For employee count or list => overview.
+
+    - Individual employee search => find.
+
+    - Today's attendance, present count, leave count
+    or employee leave duration/status => status.
+
+    - For leave balance => balance.
+
+    - Applying leave => apply_leave.
+
+    - Employee private message with work status => chat.
+    Include intended text in params.message.
+
+    - params.query = employee name/designation if given.
+
+    - params.phone = exact supplied phone number.
+
+    - params.self = true only for own/my leave
+    or own attendance status.
+
+    - params.leaveType may be:
+
+        sick
+        casual
+        general
+
+    - If leave type is not specified, leave it empty
+    for the user to select.
+
+    - params.category for general work status:
+
+        Leave
+        Half Day
+        Meeting
+        Permission
+        On Duty
+
+    - params.start and params.end for leave range,
+    params.date for attendance/status date,
+    in YYYY-MM-DD format.
+
+    - Resolve today, tomorrow and yesterday with currentDate.
+    If not given, omit. Do not invent leave dates.
+
+    - params.reason only from the user's stated reason.
+
+    - Backend reads the real counts and employee records.
+    Never invent status, leave balance or employee details.
+
+    - For exhausted sick/casual allowance, offer General Leave.
+    Never apply automatically. Require user's approval.
+
+    - Account creation, onboarding, leave application and
+    private chat sending all require explicit confirmation.
+
+    - Existing project employees remain PROJECT_DASHBOARD.
+
+    - Explicit Company Detail executive chat may continue
+    using COMPANY_DETAIL, operation employee_chat.
+
+    - Ordinary company employee messaging uses
+    COMPANY_DASHBOARD employees/chat.
+
+    - Other Company Dashboard ERP tabs are not connected yet.
+    Return COMPANY_DASHBOARD with their actual tab,
+    not labours or employees.
 
     - Notification announcements are automatic.
 
@@ -746,9 +855,10 @@ const SYSTEM_PROMPT = `
         User: Ramesh kku tomorrow site vara solli message pannu
         {
             "reply": "Please select the employee and review the message.",
-            "action": "COMPANY_DETAIL",
+            "action": "COMPANY_DASHBOARD",
             "params": {
-                "operation": "employee_chat",
+                "tab": "employees",
+                "operation": "chat",
                 "query": "Ramesh",
                 "message": "Please come to the site tomorrow."
             }
@@ -1193,6 +1303,7 @@ async function understandCommand(question, history = [], options = {}) {
                 text: JSON.stringify({
                     conversationHistory: history,
                     currentCommand: question,
+                    currentDate: new Date().toISOString().slice(0, 10),
                     guideSections:
                         options.mode === "manualHelp"
                             ? options.guideSections

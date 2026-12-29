@@ -11,6 +11,9 @@ const {
 const {
     countProjects
 } = require("./projectService");
+const {
+    getEmployeeOverview
+} = require("./companyEmployeeRoutes");
 
 const ACTIONS = Object.freeze({
     CHAT: "CHAT",
@@ -361,12 +364,151 @@ async function executeAgentAction(intent, context, User, location) {
 
         case ACTIONS.COMPANY_DASHBOARD: {
             const p = intent.params || {};
+            /* ================= COMPANY EMPLOYEES ================= */
+            if (p.tab === "employees") {
+                const ops = [
+                    "overview",
+                    "find",
+                    "create",
+                    "onboard",
+                    "edit",
+                    "status",
+                    "balance",
+                    "apply_leave",
+                    "chat"
+                ];
+                const operation = ops.includes(p.operation)
+                    ? p.operation
+                    : "overview";
+                const str = (v, n) => typeof v === "string" ? v.trim().slice(0, n) : "";
+                const iso = v => typeof v === "string" && /^\d{4}-\d{2}-\d{2}$/.test(v)
+                    ? v : "";
+                const data = {
+                    operation,
+                    query: str(p.query, 120),
+                    phone: str(p.phone, 20),
+                    self: p.self === true,
+                    date: iso(p.date),
+                    start: iso(p.start),
+                    end: iso(p.end),
+                    leaveType: [
+                        "sick",
+                        "casual",
+                        "general"
+                    ].includes(p.leaveType)
+                        ? p.leaveType
+                        : "",
+                    category: [
+                        "Leave",
+                        "Half Day",
+                        "Meeting",
+                        "Permission",
+                        "On Duty"
+                    ].includes(p.category)
+                        ? p.category
+                        : "Leave",
+                    reason: str(p.reason, 1000),
+                    message: str(p.message, 4000)
+                };
+                const report = await getEmployeeOverview({
+                    User,
+                    context,
+                    date: data.date || undefined
+                });
+                const q = (data.phone || data.query).toLowerCase();
+                const matches = report.rows.filter(w =>
+                    data.self
+                        ? w.self
+                        : q
+                            ? [
+                                w.name,
+                                w.phone,
+                                w.designation,
+                                w.subRole
+                            ].some(v =>
+                                String(v || "").toLowerCase().includes(q)
+                            )
+                            : operation === "balance"
+                                ? w.self : false
+                );
+                const c = report.counts;
+                let answer = "Review the employee and approve any changes.";
+                if ([
+                    "overview",
+                    "find",
+                    "status",
+                    "balance",
+                    "chat"
+                ].includes(operation)) {
+                    if (matches.length === 1) {
+                        const w = matches[0];
+                        answer =
+                            w.name + " — " +
+                            w.status + " on " +
+                            report.date + ".";
+                        if (w.currentLeave) {
+                            answer +=
+                                " " + w.currentLeave.status +
+                                ": " + w.currentLeave.start +
+                                " to " + w.currentLeave.end +
+                                " (" + w.currentLeave.duration +
+                                " day(s)).";
+                        }
+                        if (operation === "balance" && w.canLeave) {
+                            answer +=
+                                " Sick remaining: " +
+                                w.sick.remaining +
+                                "; Casual remaining: " +
+                                w.casual.remaining + ".";
+                        }
+                        if (operation === "chat") {
+                            answer +=
+                                " Review the message before sending.";
+                        }
+                    } else if (q || data.self) {
+                        answer = matches.length
+                            ? "Multiple matches. Choose the correct employee."
+                            : "No matching active company employee.";
+                    } else {
+                        answer =
+                            "Employees: " + report.employees +
+                            " (including owner: " + report.total + "). On " +
+                            report.date + ": Present " + c.present +
+                            ", General Leave " + c.general +
+                            ", Sick Leave " + c.sick +
+                            ", Casual Leave " + c.casual +
+                            ", Week off " + c.weekOff +
+                            ", Other work status " + c.other + ".";
+                        if (operation === "chat") {
+                            answer += " Choose an employee to message.";
+                        }
+                    }
+                } else if (
+                    ["create", "onboard", "edit"].includes(operation) &&
+                    !report.canManage
+                ) {
+                    answer = "Employee management permission required.";
+                }
+                return {
+                    success: true,
+                    action,
+                    status: "company_employee_workflow",
+                    answer,
+                    data: {
+                        ...data,
+                        date: report.date
+                    }
+                };
+            }
+
+            /* ================= EXISTING COMPANY LABOUR ================= */
+
             if (p.tab !== "labours") {
                 return {
                     success: true,
                     action,
                     status: "not_connected",
-                    answer: "Only Company Dashboard Labour is connected now.",
+                    answer: "Only Company Dashboard Labour and Employees are connected now.",
                     data: null
                 };
             }

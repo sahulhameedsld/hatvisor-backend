@@ -58,6 +58,8 @@ const createHomeRoutes =
     require("./homeRoutes");
 const createCompanyLabourRoutes =
     require("./companyLabourRoutes");
+const createCompanyEmployeeRoutes =
+    require("./companyEmployeeRoutes");
 
 module.exports = function createAgentRoutes({
     User,
@@ -1021,6 +1023,16 @@ module.exports = function createAgentRoutes({
             s3
         })
     );
+
+    /* ================= AI COMPANY EMPLOYEE ROUTES ================= */
+
+    router.use("/company-employees", createCompanyEmployeeRoutes({
+        User,
+        Message,
+        verifyToken,
+        verifyAgentAccess,
+        s3
+    }));
 
     /* ================= AI HOME HEADER ROUTES ================= */
 
