@@ -32,6 +32,7 @@ const NotificationSchema = new mongoose.Schema({
       "project_assigned",
       "labour_assigned", 
       "material_shipped", 
+      "material_delivered",
       "material_reorder",
       "feed_like", 
       "task_media_upload", 

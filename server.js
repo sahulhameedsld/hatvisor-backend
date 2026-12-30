@@ -27,6 +27,7 @@ const SavedCache = require("./models/SavedCache");
 const OrphanCache = require("./models/OrphanCache");
 
 const Notification = require("./models/Notification");
+const { notifyManualDelivery, notifyManualReorder } = require("./aiAgent/companyInventoryRoutes");
 const Group = require("./models/Group");
 const GroupMessage = require("./models/GroupMessage");
 const ProjectGroup = require("./models/ProjectGroup");
@@ -844,6 +845,9 @@ const UserSchema = new mongoose.Schema({
       createdAt: {
         type: Date,
         default: Date.now
+      },
+      updatedAt: {
+        type: Date
       }
     }
   ],
@@ -880,6 +884,10 @@ const UserSchema = new mongoose.Schema({
         type: Boolean,
         default: true
       },
+      inventoryOnly: {
+        type: Boolean,
+        default: false
+      },
       materialStock: [
         {
           materialId: { type: mongoose.Schema.Types.ObjectId },
@@ -887,9 +895,15 @@ const UserSchema = new mongoose.Schema({
           qty: Number,
           images: [String],
           suppliedDate: { type: Date, default: Date.now },
+          dispatchStatus: String,
+          importDate: Date,
+          deliveredAt: Date,
+          sourceCompanyId: mongoose.Schema.Types.ObjectId,
+          reorderRequestedAt: Date,
           reOrder: { type: Boolean, default: false },
           note: { type: String, default: "" },
           driverDetails: {
+            _id: mongoose.Schema.Types.ObjectId,
             name: { type: String, default: "" },
             phone: { type: String, default: "" },
             dp: { type: String, default: "" },
@@ -1005,6 +1019,15 @@ const UserSchema = new mongoose.Schema({
       location: String
     },
     suppliedDate: { type: Date, default: Date.now },
+    importDate: Date,
+    deliveredAt: Date,
+    sourceCompanyId: mongoose.Schema.Types.ObjectId,
+    destinationType: {
+      type: String,
+      enum: ["company", "project"]
+    },
+    projectId: mongoose.Schema.Types.ObjectId,
+    reorderOf: mongoose.Schema.Types.ObjectId,
     dispatchStatus: { type: String, default: "shipped" },
     driverDetails: {
       _id: { type: mongoose.Schema.Types.ObjectId },
@@ -1016,6 +1039,9 @@ const UserSchema = new mongoose.Schema({
   }],
 
   importData: [{
+    materialId: mongoose.Schema.Types.ObjectId,
+    suppliedDate: Date,
+    deliveredAt: Date,
     materialName: String,
     qty: Number,
     images: [String],
@@ -6335,7 +6361,11 @@ app.post("/uploadProductionImage", upload.single("image"), async (req, res) => {
         "productionData._id": prodObjectId
       },
       {
-        $set: { [imageKey]: imageUrl, [likesKey]: [] }
+        $set: {
+          [imageKey]: imageUrl,
+          [likesKey]: [],
+          "productionData.$[prod].updatedAt": new Date()
+        }
       },
       {
         arrayFilters: [{ "prod._id": prodObjectId }]
@@ -8554,7 +8584,10 @@ app.get("/api/notifications/:userId", async (req, res) => {
         isRead: recipient ? recipient.isRead : false
       };
     });
-    res.json({ success: true, notifications: items });
+    res.json({
+      success: true,
+      notifications: formattedItems
+    });
   } catch (err) {
     res.status(500).json({ success: false, message: "Failed parsing user notification lists" });
   }
@@ -8835,6 +8868,35 @@ app.post("/createSupplyItem", async (req, res) => {
         cleanMaterialId = matchedItem._id;
       }
     }
+
+    /* ================= IDENTIFY REORDER SHIPMENT ================= */
+
+    let reorderOf = null;
+    if (destinationType === "project" && cleanMaterialId) {
+      const projectOwner = await User.findOne({
+          role: "company",
+          "projectData._id": finalProjectId
+      })
+      .select("projectData")
+      .lean();
+      const project = projectOwner?.projectData?.find(
+          p => String(p._id) === String(finalProjectId)
+      );
+      const pending = project?.materialStock?.find(
+        s => s.reOrder === true && String(s.materialId) === String(cleanMaterialId)
+      );
+      if (
+          pending &&
+          mainSupplierDocForId?.supplyData?.some(s =>
+              String(s._id) === String(pending._id) &&
+              s.dispatchStatus === "delivered" &&
+              String(s.toDetails?.id) === String(finalProjectId) &&
+              String(s.materialId) === String(cleanMaterialId)
+          )
+      ) {
+          reorderOf = pending._id;
+      }
+    }
     const newSupplyObj = {
       _id: sharedStockId,
       materialId: cleanMaterialId,
@@ -8846,7 +8908,13 @@ app.post("/createSupplyItem", async (req, res) => {
         companyName: destinationDetails?.name || destinationDetails?.projectName,
         location: destinationDetails?.location || "Project Site"
       },
-      projectId: finalProjectId,
+      projectId:
+        destinationType === "project"
+            ? finalProjectId
+            : undefined,
+      sourceCompanyId: supplierMainOwnerId,
+      destinationType,
+      ...(reorderOf ? { reorderOf } : {}),
       suppliedDate: new Date(),
       dispatchStatus: "shipped",
       driverDetails: driverObj
@@ -8863,7 +8931,7 @@ app.post("/createSupplyItem", async (req, res) => {
           const updatedProdQty = (Number(foundProd.qty) || 0) - finalQty;
           await User.updateOne(
             { _id: supplierMainOwnerId, "productionData._id": cleanMaterialId },
-            { $set: { "productionData.$.qty": String(updatedProdQty) } }
+            { $set: { "productionData.$.qty": String(updatedProdQty), "productionData.$.updatedAt": new Date() } }
           );
         }
       }
@@ -8879,7 +8947,7 @@ app.post("/createSupplyItem", async (req, res) => {
           const updatedProdQty = (Number(foundProd.qty) || 0) - finalQty;
           await User.updateOne(
             { _id: supplierMainOwnerId, "productionData.productName": materialName },
-            { $set: { "productionData.$.qty": String(updatedProdQty) } }
+            { $set: { "productionData.$.qty": String(updatedProdQty), "productionData.$.updatedAt": new Date() } }
           );
         }
       }
@@ -8898,10 +8966,16 @@ app.post("/createSupplyItem", async (req, res) => {
     if (destinationType === "company") {
       const importObj = {
         ...newSupplyObj,
-        fromDetails: { 
-          id: creatorAccount._id, 
-          companyName: creatorAccount.companyName || creatorAccount.name, 
-          location: creatorAccount.companyLocation?.city || "No Location" 
+        fromDetails: {
+          id: supplierMainOwnerId,
+          companyName:
+              mainSupplierDocForId?.companyName ||
+              creatorAccount.companyName ||
+              creatorAccount.name,
+          location:
+              mainSupplierDocForId?.companyLocation?.city ||
+              creatorAccount.companyLocation?.city ||
+              "No Location"
         }
       };
       await User.updateMany(
@@ -8964,7 +9038,12 @@ app.post("/createSupplyItem", async (req, res) => {
               "projectData.$[proj].materialStock.$[stock].reOrder": false, 
               "projectData.$[proj].materialStock.$[stock].note": "" ,
               "projectData.$[proj].materialStock.$[stock].driverDetails": driverObj,
-              "projectData.$[proj].materialStock.$[stock].dispatchStatus": "shipped"
+              "projectData.$[proj].materialStock.$[stock].dispatchStatus": "shipped",
+              "projectData.$[proj].materialStock.$[stock].suppliedDate": newSupplyObj.suppliedDate,
+              "projectData.$[proj].materialStock.$[stock].sourceCompanyId": supplierMainOwnerId,
+              "projectData.$[proj].materialStock.$[stock].deliveredAt": null,
+              "projectData.$[proj].materialStock.$[stock].importDate": null,
+              "projectData.$[proj].materialStock.$[stock].reorderRequestedAt": null
             }
           },
           { 
@@ -8991,7 +9070,8 @@ app.post("/createSupplyItem", async (req, res) => {
                   materialName,
                   qty: finalQty,
                   images: images || [],
-                  suppliedDate: new Date(),
+                  suppliedDate: newSupplyObj.suppliedDate,
+                  sourceCompanyId: supplierMainOwnerId,
                   reOrder: false,
                   note: "",
                   driverDetails: driverObj,
@@ -9048,7 +9128,8 @@ app.put("/updateInventoryItem/:itemId", async (req, res) => {
     if (!supplier) return res.status(404).json({ message: "User not found buddy" });
     const supplierMainOwnerId = supplier.usedBy || supplier._id;
     const targetItem = supplier.supplyData.id(itemId);
-    if (targetItem) { 
+    const previousDispatchStatus = targetItem?.dispatchStatus;
+    if (targetItem) {
       if (field === "qty") {
         const oldQty = targetItem.qty || 0;
         const newQty = Number(value) || 0;
@@ -9065,7 +9146,7 @@ app.put("/updateInventoryItem/:itemId", async (req, res) => {
               const updatedProdQty = (Number(foundProd.qty) || 0) - qtyDifference;
               await User.updateOne(
                 { _id: supplierMainOwnerId, "productionData._id": targetItem.materialId },
-                { $set: { "productionData.$.qty": String(updatedProdQty) } }
+                { $set: { "productionData.$.qty": String(updatedProdQty), "productionData.$.updatedAt": new Date() } }
               );
             }
           }
@@ -9081,7 +9162,7 @@ app.put("/updateInventoryItem/:itemId", async (req, res) => {
               const updatedProdQty = (Number(foundProd.qty) || 0) - qtyDifference;
               await User.updateOne(
                 { _id: supplierMainOwnerId, "productionData.productName": targetItem.materialName },
-                { $set: { "productionData.$.qty": String(updatedProdQty) } }
+                { $set: { "productionData.$.qty": String(updatedProdQty), "productionData.$.updatedAt": new Date() } }
               );
             }
           }
@@ -9207,13 +9288,15 @@ app.put("/updateInventoryItem/:itemId", async (req, res) => {
         let importUpdateFields = { "importData.$.dispatchStatus": value };
         let projectUpdateFields = { "projectData.$[proj].materialStock.$[stock].dispatchStatus": value };
         if (value === "delivered") {
-          const currentDeliveryDate = new Date();
+          const currentDeliveryDate = targetItem.deliveredAt || targetItem.importDate || new Date();
           targetItem.importDate = currentDeliveryDate;
           updateFields["supplyData.$.importDate"] = currentDeliveryDate;
           importUpdateFields["importData.$.importDate"] = currentDeliveryDate;
           projectUpdateFields["projectData.$[proj].materialStock.$[stock].importDate"] = currentDeliveryDate;
+          updateFields["supplyData.$.deliveredAt"] = currentDeliveryDate;
+          importUpdateFields["importData.$.deliveredAt"] = currentDeliveryDate;
+          projectUpdateFields["projectData.$[proj].materialStock.$[stock].deliveredAt"] = currentDeliveryDate;
         }
-
         await User.updateMany(
           { "supplyData._id": itemObjectId },
           { $set: updateFields }
@@ -9271,7 +9354,7 @@ app.put("/updateInventoryItem/:itemId", async (req, res) => {
           await User.updateMany(
             {
               "projectData.projectId": targetProjectId,
-              "projectData.materialStock.materialName": matName,
+              "projectData.materialStock._id": itemObjectId,
               role: { $ne: "labour" }
             },
             {
@@ -9285,14 +9368,22 @@ app.put("/updateInventoryItem/:itemId", async (req, res) => {
             {
               arrayFilters: [
                 { "proj.projectId": targetProjectId },
-                { "stock.materialName": matName }
+                { "stock._id": itemObjectId }
               ]
             }
           );
         }
       }
     }
-    res.json({ success: true, message: "Inventory updated and shifted perfectly buddy! ✅🎉" });
+    if (targetItem && field === "dispatchStatus" && value === "delivered") {
+      await notifyManualDelivery(User, itemId, previousDispatchStatus).catch(err =>
+        console.error("Delivery notification:", err.name)
+      );
+    }
+    res.json({
+        success: true,
+        message: "Inventory updated and shifted perfectly buddy! ✅🎉"
+    });
   } catch (err) {
     console.error(err);
     res.status(500).json({ message: "Update failed buddy" });
@@ -9320,8 +9411,21 @@ app.post("/createReorderRequest", async (req, res) => {
   try {
     const { projectId, materialName, note, stockItemId, materialId } = req.body;
     if (!projectId || !stockItemId) {
-      return res.status(400).json({ success: false, message: "Missing fields buddy!" });
+      return res.status(400).json({
+          success: false,
+          message: "Missing fields buddy!"
+      });
     }
+    const previous = await User.findOne({
+      role: "company",
+      "projectData._id": projectId
+    })
+    .select("projectData")
+    .lean();
+    const previousStock = previous?.projectData
+      ?.find(p => String(p._id) === String(projectId))
+      ?.materialStock
+      ?.find(s => String(s._id) === String(stockItemId));
     const result = await User.updateMany(
       { 
         "projectData.projectId": projectId,
@@ -9330,8 +9434,14 @@ app.post("/createReorderRequest", async (req, res) => {
       {
         $set: {
           "projectData.$[proj].materialStock.$[stock].reOrder": true,
+          "projectData.$[proj].materialStock.$[stock].reorderRequestedAt": previousStock?.reorderRequestedAt || new Date(),
           "projectData.$[proj].materialStock.$[stock].note": note,
-          "projectData.$[proj].materialStock.$[stock].materialId": materialId ? new mongoose.Types.ObjectId(materialId) : null
+          "projectData.$[proj].materialStock.$[stock].materialId": previousStock?.materialId ||
+            (
+              materialId
+                ? new mongoose.Types.ObjectId(materialId)
+                : null
+            )
         }
       },
       {
@@ -9341,7 +9451,15 @@ app.post("/createReorderRequest", async (req, res) => {
         ]
       }
     );
-    res.json({ success: true, message: "Reorder requested perfectly for everyone buddy! 🔄" });
+    if (result.modifiedCount && previousStock && !previousStock.reOrder) {
+      await notifyManualReorder(User, projectId, stockItemId).catch(err =>
+        console.error("Reorder notification:", err.name)
+      );
+    }
+    res.json({
+      success: true,
+      message: "Reorder requested perfectly for everyone buddy! 🔄"
+    });
   } catch (err) {
     console.error("Backend Reorder Error:", err);
     res.status(500).json({ success: false, message: "Reorder request failed buddy" });

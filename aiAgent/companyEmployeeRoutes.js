@@ -203,7 +203,13 @@ async function getEmployeeOverview({
         fail("Company not found.", 404);
     }
     if (company.dashboardSettings?.modules?.employees === false) {
-        fail("Employee module is disabled in company settings.", 403);
+        fail(
+            "Employees module is disabled. " +
+            "Open Profile > Settings > Company Dashboard Settings > Modules Control. " +
+            "Enable Employees and tap Save Dashboard Settings. " +
+            "Only the company owner can change this setting.",
+            403
+        );
     }
     const workers = await User.find(scope(c))
         .select(SELECT)
@@ -332,8 +338,17 @@ function createCompanyEmployeeRoutes({ User, Message, verifyToken, verifyAgentAc
             })
                 .select("dashboardSettings.modules.employees")
                 .lean();
-            if (!company || company.dashboardSettings?.modules?.employees === false) {
-                fail("Employee module unavailable.", 403);
+            if (!company) {
+                fail("Company not found.", 404);
+            }
+            if (company.dashboardSettings?.modules?.employees === false) {
+                fail(
+                    "Employees module is disabled. " +
+                    "Open Profile > Settings > Company Dashboard Settings > Modules Control. " +
+                    "Enable Employees and tap Save Dashboard Settings. " +
+                    "Only the company owner can change this setting.",
+                    403
+                );
             }
             await fn(req, res, c);
         } catch (e) {

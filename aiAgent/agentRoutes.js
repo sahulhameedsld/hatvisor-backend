@@ -60,6 +60,10 @@ const createCompanyLabourRoutes =
     require("./companyLabourRoutes");
 const createCompanyEmployeeRoutes =
     require("./companyEmployeeRoutes");
+const createCompanyEnterpriseRoutes =
+    require("./companyEnterpriseRoutes");
+const createCompanyInventoryRoutes =
+    require("./companyInventoryRoutes");
 
 module.exports = function createAgentRoutes({
     User,
@@ -180,7 +184,28 @@ module.exports = function createAgentRoutes({
                         .test(question) &&
                     !/\b(?:message|msg|reply|draft|send|employee|labour|customer|company|project)\b/i
                         .test(question);
-                const intent = directProfilePicture
+                const directLabourRate =
+                    /\b(?:labou?r\s*rat(?:e|ing)|rate\s+(?:a\s+)?labou?r)\b/i
+                        .test(question);
+                const directModuleSetting =
+                    /\b(?:employees?|production)\b/i.test(question) &&
+                    /\b(?:enable|disable|hide|unhide|show|turn\s+(?:on|off)|switch\s+(?:on|off)|on|off)\b/i.test(question) &&
+                    /\b(?:settings?|modules?|tab|hide|unhide|enable|disable|turn\s+(?:on|off))\b/i.test(question);
+                const intent = directModuleSetting
+                    ? {
+                        action: "MANUAL_HELP",
+                        params: {
+                            topic: "dashboard_modules"
+                        }
+                    }
+                    : directLabourRate
+                    ? {
+                        action: "MANUAL_HELP",
+                        params: {
+                            topic: "labour_rate"
+                        }
+                    }
+                    : directProfilePicture
                     ? {
                         action: "MANUAL_HELP",
                         params: {
@@ -193,12 +218,28 @@ module.exports = function createAgentRoutes({
                     );
                 /* ================= RESTRICTED FEATURE MANUAL HELP ================= */
                 if (intent.action === "MANUAL_HELP") {
+                    if (intent.params?.topic === "dashboard_modules") {
+                        const answer =
+                            "Employees and Production visibility can only be changed manually. " +
+                            "Open Profile > Settings > Company Dashboard Settings > Modules Control. " +
+                            "Tick or untick the required module and tap Save Dashboard Settings. " +
+                            "Only the company owner can change it.";
+                        return res.json({
+                            success: true,
+                            action: "CHAT",
+                            status: "manual_help",
+                            answer,
+                            reply: answer,
+                            data: null
+                        });
+                    }
                     const terms = {
                         profile_picture: "profile picture DP camera upload",
                         profile_location: "profile location map picker",
                         switch_account: "switch account",
                         account_role: "switch personal company labour role",
-                        delete_account: "delete account settings"
+                        delete_account: "delete account settings",
+                        labour_rate: "Company Dashboard Enterprise Labour Rate star rating"
                     };
                     const topic = intent.params?.topic;
                     const extra = Object.hasOwn(terms, topic)
@@ -241,6 +282,12 @@ module.exports = function createAgentRoutes({
                         "This change must be performed manually in Hatvisor. " +
                         "Please open Help & Support for the instructions. " +
                         "The relevant user guide section is not available right now.";
+                    if (topic === "labour_rate") {
+                        answer =
+                            "Open Company Dashboard > Enterprise > Labour Rate. " +
+                            "Select the labour card and tap the required star rating manually. " +
+                            "See Help & Support for details.";
+                    }
                     /* ================= GENERATE MANUAL INSTRUCTIONS ================= */
                     if (sections.length > 0) {
                         answer =
@@ -1033,6 +1080,26 @@ module.exports = function createAgentRoutes({
         verifyAgentAccess,
         s3
     }));
+
+    /* ================= AI COMPANY ENTERPRISE ROUTES ================= */
+
+    router.use("/company-enterprise", createCompanyEnterpriseRoutes({
+        User,
+        verifyToken,
+        verifyAgentAccess,
+        s3
+    }));
+
+    /* ================= AI COMPANY INVENTORY ROUTES ================= */
+
+    router.use(
+        "/company-inventory",
+        createCompanyInventoryRoutes({
+            User,
+            verifyToken,
+            verifyAgentAccess
+        })
+    );
 
     /* ================= AI HOME HEADER ROUTES ================= */
 

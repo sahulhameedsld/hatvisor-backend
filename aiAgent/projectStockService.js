@@ -1,10 +1,18 @@
 const mongoose = require("mongoose");
-const { sameId, fail, objectId, getWritableDashboardProject } = require("./projectDashboardService");
 const {
-    notifyProjectDashboard
-} = require("./projectDashboardNotificationService");
+    sameId,
+    fail,
+    objectId,
+    getWritableDashboardProject
+} = require("./projectDashboardService");
+const {
+    notifyManualReorder
+} = require("./companyInventoryRoutes");
+
+/* ================= PROJECT STOCK REORDER ================= */
+
 async function requestStockReorder(args) {
-    const { User, context, projectId, body } = args;
+    const { User, projectId, body } = args;
     if (body.confirmed !== true) {
         fail("Reorder confirmation required");
     }
@@ -13,10 +21,12 @@ async function requestStockReorder(args) {
     let answer = "";
     try {
         await session.withTransaction(async () => {
-            const { company, project } = await getWritableDashboardProject({
+            /* ================= PROJECT VALIDATION ================= */
+            const { project } = await getWritableDashboardProject({
                 ...args,
                 session
             });
+            /* ================= FIND MATERIAL ================= */
             const stock = (
                 project.materialStock || []
             ).find(item =>
@@ -28,15 +38,30 @@ async function requestStockReorder(args) {
             if (stock.reOrder === true) {
                 fail("Reorder already requested for this material", 409);
             }
-            const supply = (company.supplyData || []).find(
-                item => sameId(item._id, stockItemId)
-            );
-            if (supply?.dispatchStatus !== "delivered") {
+            /* ================= FIND ACTUAL SUPPLIER ================= */
+            const supplier = await User.findOne({
+                role: "company",
+                supplyData: {
+                    $elemMatch: {
+                        _id: stockItemId,
+                        "toDetails.id": projectId,
+                        materialId: stock.materialId,
+                        dispatchStatus: "delivered"
+                    }
+                }
+            })
+                .select("_id")
+                .session(session)
+                .lean();
+            if (!supplier) {
                 fail("Reorder is available only after delivery is confirmed.", 409);
             }
+            /* ================= REORDER NOTE ================= */
             const note = String(body.note || "")
                 .trim()
-                .slice(0, 1000) || `Reorder requested for ${stock.materialName}.`;
+                .slice(0, 1000) ||
+                `Reorder requested for ${stock.materialName}.`;
+            /* ================= UPDATE PROJECT STOCK ================= */
             const result = await User.updateMany(
                 {
                     projectData: {
@@ -49,6 +74,7 @@ async function requestStockReorder(args) {
                 {
                     $set: {
                         "projectData.$[p].materialStock.$[s].reOrder": true,
+                        "projectData.$[p].materialStock.$[s].reorderRequestedAt": new Date(),
                         "projectData.$[p].materialStock.$[s].note": note
                     }
                 },
@@ -67,40 +93,14 @@ async function requestStockReorder(args) {
             if (!result.modifiedCount) {
                 fail("Unable to update reorder request");
             }
-            const inventoryEmployees = await User.find({
-                usedBy: String(context.companyId),
-                role: "customer",
-                isActiveForVendor: true
-            })
-            .select("_id subRole")
-            .session(session)
-            .lean();
-            const recipients = [
-                context.companyId,
-                ...inventoryEmployees
-                    .filter(employee =>
-                        [
-                            "superadmin",
-                            "admin",
-                            "inventorymanager"
-                        ].includes(
-                            String(employee.subRole || "")
-                                .toLowerCase()
-                                .replace(/\s+/g, "")
-                        )
-                    )
-                    .map(employee => employee._id)
-            ];
-            await notifyProjectDashboard({
+            /* ================= SUPPLIER NOTIFICATION ================= */
+            await notifyManualReorder(
                 User,
-                context,
-                project,
-                type: "material_reorder",
-                title: "Material Reorder Request",
-                message: `${stock.materialName} reorder requested for ${project.projectName}.`,
-                recipientIds: recipients,
+                projectId,
+                stockItemId,
                 session
-            });
+            );
+            /* ================= SUCCESS RESPONSE ================= */
             answer = `${stock.materialName} reorder requested successfully for ${project.projectName}.`;
         });
         return {
@@ -111,6 +111,8 @@ async function requestStockReorder(args) {
         await session.endSession();
     }
 }
+
+/* ================= EXPORT ================= */
 
 module.exports = {
     requestStockReorder

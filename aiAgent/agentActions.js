@@ -14,6 +14,12 @@ const {
 const {
     getEmployeeOverview
 } = require("./companyEmployeeRoutes");
+const {
+    prepareEnterpriseAction
+} = require("./companyEnterpriseRoutes");
+const {
+    prepareInventoryAction
+} = require("./companyInventoryRoutes");
 
 const ACTIONS = Object.freeze({
     CHAT: "CHAT",
@@ -364,6 +370,50 @@ async function executeAgentAction(intent, context, User, location) {
 
         case ACTIONS.COMPANY_DASHBOARD: {
             const p = intent.params || {};
+            /* ================= COMPANY INVENTORY ================= */
+            if (p.tab === "inventory") {
+                return await prepareInventoryAction({
+                    User,
+                    context,
+                    params: p
+                });
+            }
+            /* ================= EMPLOYEE MODULE VALIDATION ================= */
+            if (p.tab === "employees") {
+                const owner = await User.findById(context.companyId)
+                .select("dashboardSettings.modules.employees")
+                .lean();
+                if (!owner) {
+                    return {
+                        success: true,
+                        action: "CHAT",
+                        status: "manual_help",
+                        answer: "Company not found.",
+                        data: null
+                    };
+                }
+                if (owner.dashboardSettings?.modules?.employees === false) {
+                    return {
+                        success: true,
+                        action: "CHAT",
+                        status: "manual_help",
+                        answer:
+                            "Employees module is disabled. " +
+                            "Open Profile > Settings > Company Dashboard Settings > Modules Control. " +
+                            "Enable Employees and tap Save Dashboard Settings. " +
+                            "Only the company owner can change this setting.",
+                        data: null
+                    };
+                }
+            }
+            /* ================= COMPANY ENTERPRISE ================= */
+            if (p.tab === "enterprise") {
+                return await prepareEnterpriseAction({
+                    User,
+                    context,
+                    params: p
+                });
+            }
             /* ================= COMPANY EMPLOYEES ================= */
             if (p.tab === "employees") {
                 const ops = [
@@ -508,7 +558,7 @@ async function executeAgentAction(intent, context, User, location) {
                     success: true,
                     action,
                     status: "not_connected",
-                    answer: "Only Company Dashboard Labour and Employees are connected now.",
+                    answer: "Company Dashboard Labour, Employees, Enterprise and Inventory are connected now.",
                     data: null
                 };
             }
