@@ -23,6 +23,24 @@ module.exports = function createProfileRoutes({
 }) {
     const router = express.Router();
     router.use(verifyToken, verifyAgentAccess);
+    
+    /* ================= PERSONAL CHAT RESTRICTION ================= */
+    
+    router.use((req, res, next) => {
+        if (
+            ["/inbox", "/draft", "/send"].includes(
+                req.path.replace(/\/+$/, "").toLowerCase()
+            )
+        ) {
+            return res.status(403).json({
+                success: false,
+                message:
+                    "Personal inbox is managed manually. " +
+                    "Open Profile > Chat."
+            });
+        }
+        next();
+    });
 
     /* ================= ERROR HANDLER ================= */
 

@@ -46,6 +46,7 @@ const crypto = require("crypto");
 const PDFDocument = require("pdfkit");
 
 const createAgentRoutes = require("./aiAgent/agentRoutes");
+const createChatAlertRoutes = require("./aiAgent/chatAlertRoutes");
 
 const s3 = new S3Client({
   region: process.env.AWS_REGION,
@@ -1806,6 +1807,10 @@ const MessageSchema = new mongoose.Schema({
     type: Date,
     default: Date.now
   }
+});
+MessageSchema.index({
+  receiverId: 1,
+  readAt: 1
 });
 
 const Message = mongoose.model("Message", MessageSchema);
@@ -11517,6 +11522,14 @@ app.post("/api/help-support/chat", verifyToken, async (req, res) => {
     return res.status(500).json({ message: "AI support temporarily unavailable" });
   }
 });
+
+/* ================= CHAT UNREAD ALERTS ================= */
+
+app.use("/api/chat-alerts", createChatAlertRoutes({
+  User,
+  Message,
+  verifyToken
+}));
 
 /* ================= HATVISOR AI AGENT ================= */
 

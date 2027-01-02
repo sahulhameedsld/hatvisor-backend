@@ -56,15 +56,21 @@ const SYSTEM_PROMPT = `
       specifies a project.
 
     - PROFILE_INBOX:
-      Show unread personal inbox messages.
-      Prepare private message replies.
+    Personal inbox is manual only.
 
-      Return params.period as "today" when the user
-      asks for today's unread messages.
-      Otherwise return "all".
+    When the user asks to view unread personal messages,
+    read private messages, send a private message or reply
+    to a personal inbox message, return PROFILE_INBOX.
 
-      Include params.instruction containing the user's
-      intended reply, if provided.
+    The backend will provide manual guidance:
+    Open Profile > Chat > Inbox.
+
+    Never open an AI personal inbox workflow.
+    Never draft or send personal inbox messages.
+
+    This restriction does not apply to existing
+    labour recruitment, company enquiry or
+    permitted company executive communication workflows.
 
     - MANUAL_HELP:
       Provide manual Help & Support instructions
@@ -119,8 +125,9 @@ const SYSTEM_PROMPT = `
     - Dashboard colours must be reviewed and confirmed
       using the dedicated profile workflow.
 
-    - Personal messages must be drafted, reviewed
-      and explicitly approved before sending.
+    - General personal inbox messages are manual only.
+      Existing authorised recruitment and company enquiry
+      messaging must still follow confirmation rules.
 
     HOME HEADER CONTROL:
 
@@ -948,7 +955,47 @@ const SYSTEM_PROMPT = `
             }
         }
 
-    PROJECT GROUP CHAT RULES:
+        COMPANY GROUP CHAT RULES:
+
+        - When the user wants to send a message
+        to their company group, return GROUP_CHAT.
+
+        - Return params.operation as "send".
+
+        - Extract the intended message into params.message.
+
+        - If the user has not provided a message,
+        return an empty message.
+
+        - Show the company group message composer.
+
+        - Never send automatically.
+
+        - The user must press Send to send the message.
+
+        - Professional message improvement is optional.
+
+        - When the user asks whether unread company
+        group messages exist, return GROUP_CHAT
+        with params.operation = "unread".
+
+        - Do not confuse Company Group Chat with
+        Project Group Chat or personal Inbox.
+
+        Example:
+
+        User: Company group la tomorrow meeting irukku nu message podu
+
+        {
+            "reply": "Review your company group message.",
+            "action": "GROUP_CHAT",
+            "params": {
+                "operation": "send",
+                "message": "There will be a meeting tomorrow."
+            }
+        }
+
+        PROJECT GROUP CHAT RULES:
 
         - When the user wants to send a message to a project
         group, use PROJECT_GROUP_CHAT.
@@ -1081,13 +1128,11 @@ const SYSTEM_PROMPT = `
             }
         }
 
-        User: Innaiku unread message yedhavadhu irukkaa?
+        User: Innaiku personal inbox la unread message irukkaa?
         {
-            "reply": "I will check today's unread personal messages.",
+            "reply": "Please open Profile and tap the chat icon to check unread personal messages.",
             "action": "PROFILE_INBOX",
-            "params": {
-                "period": "today"
-            }
+            "params": {}
         }
 
         User: Chennai project group la tomorrow morning

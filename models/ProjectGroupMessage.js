@@ -86,5 +86,8 @@ const ProjectGroupMessageSchema = new mongoose.Schema({
         ref: "User"
     }]
 }, { timestamps: true });
-
+ProjectGroupMessageSchema.index({
+    projectId: 1,
+    createdAt: -1
+});
 module.exports = mongoose.model("ProjectGroupMessage", ProjectGroupMessageSchema);

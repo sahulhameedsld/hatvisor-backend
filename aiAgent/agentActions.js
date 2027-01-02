@@ -87,21 +87,18 @@ async function executeAgentAction(intent, context, User, location) {
                     String(intent.params?.projectName || "").slice(0, 200)
             }
         };
-        /* ================= PERSONAL INBOX ================= */
-        case ACTIONS.PROFILE_INBOX: return {
-            success: true,
-            action,
-            status: "profile_workflow",
-            answer: "I will show your unread personal messages.",
-            data: {
-                period:
-                    intent.params?.period === "today"
-                        ? "today"
-                        : "all",
-                instruction:
-                    String(intent.params?.instruction || "").slice(0, 2000)
-            }
-        };
+        /* ================= PERSONAL INBOX MANUAL GUIDANCE ================= */
+        case ACTIONS.PROFILE_INBOX:
+            return {
+                success: true,
+                action: ACTIONS.CHAT,
+                status: "manual_help",
+                answer:
+                    "Personal messages are managed manually. " +
+                    "Open Profile and tap the chat icon to view your inbox. " +
+                    "A red dot indicates unread messages.",
+                data: null
+            };
         case ACTIONS.CHAT: return {
             success: true,
             answer: intent.reply,
@@ -262,6 +259,35 @@ async function executeAgentAction(intent, context, User, location) {
                         String(
                             intent.params?.destinationProjectName || ""
                         ).slice(0, 200)
+                }
+            };
+        }
+
+        /* ================= COMPANY GROUP CHAT ================= */
+
+        case ACTIONS.GROUP_CHAT: {
+            if (intent.params?.operation === "unread" || intent.params?.operation === "read") {
+                return {
+                    success: true,
+                    action: ACTIONS.CHAT,
+                    status: "conversation",
+                    answer:
+                        "Unread company group messages are shown " +
+                        "in the AI notification alert. " +
+                        "Open Company Dashboard Group Chat " +
+                        "to read the messages.",
+                    data: null
+                };
+            }
+            return {
+                success: true,
+                action: ACTIONS.GROUP_CHAT,
+                status: "company_group_chat_workflow",
+                answer: "Review your company group message before sending.",
+                data: {
+                    companyId: context.companyId,
+                    companyName: context.companyName,
+                    message: String(intent.params?.message || "").slice(0, 10000)
                 }
             };
         }
@@ -631,7 +657,6 @@ async function executeAgentAction(intent, context, User, location) {
 
         case ACTIONS.ASSIGN_LABOUR:
         case ACTIONS.CONTACT_COMPANY:
-        case ACTIONS.GROUP_CHAT:
         return {
             success: true,
             answer: "I understand your request. This action is not connected yet. No changes have been made.",
